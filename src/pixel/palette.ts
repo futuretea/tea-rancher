@@ -226,7 +226,8 @@ export const SPRITE_COLORS: Readonly<Record<string, Rgb>> = {
   // Cow (Deployment / ReplicaSet)
   W: [248, 250, 252],
   S: [42, 46, 56],
-  P: [244, 158, 176],
+  P: [255, 165, 172],
+  p: [137, 65, 79],
   H: [228, 208, 156],
   F: [72, 56, 44],
 
@@ -262,7 +263,7 @@ export const SPRITE_COLORS: Readonly<Record<string, Rgb>> = {
   M: [156, 163, 175],
   m: [107, 114, 128],
   Z: [254, 240, 138],
-  X: [236, 210, 210],
+  X: [255, 155, 153],
 
   // Barn & Windmill (Rancher HQ)
   U: [198, 64, 56],

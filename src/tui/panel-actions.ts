@@ -131,6 +131,7 @@ export class RanchPanelActions {
     this.logsAbort = ctrl;
 
     const container = insp.pod.containers[insp.containerIndex]?.name;
+    insp.logs = null;
     insp.logsLoading = true;
     insp.logsError = undefined;
     this.repaint();

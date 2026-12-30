@@ -34,6 +34,7 @@ export interface PodInspectorState {
   logs: PodLogsResult | null;
   logScroll: number;
   logMaxScroll: number;
+  logPageSize: number;
 }
 
 export interface NodeInspectorState {
@@ -256,10 +257,11 @@ export class RanchPanelState {
       if (!exists) this.herdNamespace = "";
     }
 
-    const podsLen = this.filteredPods.length;
+    // A refresh during a search preview must not move the committed selection.
+    const podsLen = this.matchPods(this.herdFilter).length;
     this.herdCursor = podsLen === 0 ? 0 : Math.max(0, Math.min(this.herdCursor, podsLen - 1));
 
-    const wlLen = this.filteredWorkloads.length;
+    const wlLen = this.matchWorkloads(this.herdFilter).length;
     this.workloadCursor = wlLen === 0 ? 0 : Math.max(0, Math.min(this.workloadCursor, wlLen - 1));
 
     const eventsLen = this.filteredEvents.length;
@@ -275,11 +277,14 @@ export class RanchPanelState {
           (p) => p.namespace === target.namespace && p.name === target.name,
         );
         if (updated) {
+          const name = target.containers[this.inspector.containerIndex]?.name;
+          const index = updated.containers.findIndex((c) => c.name === name);
           this.inspector.pod = updated;
-          this.inspector.containerIndex = Math.max(
-            0,
-            Math.min(this.inspector.containerIndex, Math.max(0, updated.containers.length - 1)),
-          );
+          if (index < 0 && (name !== undefined || updated.containers.length > 0)) {
+            this.openPodInspector(updated);
+          } else {
+            this.inspector.containerIndex = Math.max(0, index);
+          }
         }
       } else {
         const targetName = this.inspector.node.name;
@@ -310,9 +315,17 @@ export class RanchPanelState {
     this.selectedPodIndex = (this.selectedPodIndex + delta + slot.pods.length) % slot.pods.length;
   }
 
+  get herdQuery(): string {
+    return this.inputMode === "filter_herd" ? this.inputBuffer.trim() : this.herdFilter;
+  }
+
   get filteredPods(): PodInfo[] {
+    return this.matchPods(this.herdQuery);
+  }
+
+  private matchPods(query: string): PodInfo[] {
     const all = this.snapshot?.allPods ?? [];
-    const q = this.herdFilter.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     return all.filter((p) => {
       if (this.herdAlertsOnly && (p.health === "healthy" || p.health === "succeeded")) return false;
       if (this.herdNamespace && p.namespace !== this.herdNamespace) return false;
@@ -328,8 +341,12 @@ export class RanchPanelState {
   }
 
   get filteredWorkloads(): WorkloadSummary[] {
+    return this.matchWorkloads(this.herdQuery);
+  }
+
+  private matchWorkloads(query: string): WorkloadSummary[] {
     const all = this.snapshot?.workloads ?? [];
-    const q = this.herdFilter.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     return all.filter((w) => {
       if (this.herdAlertsOnly && w.health === "healthy") return false;
       if (this.herdNamespace && w.namespace !== this.herdNamespace) return false;
@@ -355,6 +372,19 @@ export class RanchPanelState {
     this.workloadCursor = 0;
   }
 
+  cycleContainer(): void {
+    const current = this.inspector;
+    if (current?.kind !== "pod" || current.pod.containers.length < 2) return;
+    // A new inspector also detaches any pending response for the previous container.
+    this.inspector = {
+      ...current,
+      containerIndex: (current.containerIndex + 1) % current.pod.containers.length,
+      logs: null,
+      logsLoading: false,
+      logsError: undefined,
+    };
+  }
+
   openPodInspector(pod: PodInfo, initialView: "overview" | "logs" = "overview"): void {
     this.showHelp = false;
     this.inspector = {
@@ -367,6 +397,7 @@ export class RanchPanelState {
       logs: null,
       logScroll: Number.MAX_SAFE_INTEGER,
       logMaxScroll: 0,
+      logPageSize: 1,
     };
   }
 

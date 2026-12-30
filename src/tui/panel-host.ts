@@ -159,27 +159,19 @@ class RanchPanelComponent {
       this.state.inputBuffer = "";
     } else if (key.kind === "ctrlU") {
       this.state.inputBuffer = "";
-      if (this.state.inputMode === "filter_herd") {
-        this.state.herdFilter = "";
-        this.state.herdCursor = 0;
-        this.state.workloadCursor = 0;
-      }
     } else if (key.kind === "backspace") {
-      this.state.inputBuffer = this.state.inputBuffer.slice(0, -1);
-      if (this.state.inputMode === "filter_herd") {
-        this.state.herdFilter = this.state.inputBuffer;
-        this.state.herdCursor = 0;
-        this.state.workloadCursor = 0;
-      }
+      this.state.inputBuffer = Array.from(this.state.inputBuffer).slice(0, -1).join("");
     } else if (key.kind === "enter") {
       const mode = this.state.inputMode;
       const val = this.state.inputBuffer.trim();
       this.state.inputMode = "none";
       this.state.inputBuffer = "";
       if (mode === "filter_herd") {
-        this.state.herdFilter = val;
-        this.state.herdCursor = 0;
-        this.state.workloadCursor = 0;
+        if (this.state.herdFilter !== val) {
+          this.state.herdFilter = val;
+          this.state.herdCursor = 0;
+          this.state.workloadCursor = 0;
+        }
       } else if (mode === "edit_url") {
         void this.actions.saveServerUrl(val);
         return;
@@ -189,11 +181,6 @@ class RanchPanelComponent {
       }
     } else if (key.kind === "char" || key.kind === "paste") {
       this.state.inputBuffer += key.value;
-      if (this.state.inputMode === "filter_herd") {
-        this.state.herdFilter = this.state.inputBuffer;
-        this.state.herdCursor = 0;
-        this.state.workloadCursor = 0;
-      }
     }
     this.repaint();
   }
@@ -273,8 +260,8 @@ class RanchPanelComponent {
     if (insp.view === "logs") {
       if (key.kind === "up") insp.logScroll = Math.max(0, insp.logScroll - 1);
       else if (key.kind === "down") insp.logScroll = Math.min(insp.logMaxScroll, insp.logScroll + 1);
-      else if (key.kind === "pageUp") insp.logScroll = Math.max(0, insp.logScroll - 10);
-      else if (key.kind === "pageDown") insp.logScroll = Math.min(insp.logMaxScroll, insp.logScroll + 10);
+      else if (key.kind === "pageUp") insp.logScroll = Math.max(0, insp.logScroll - insp.logPageSize);
+      else if (key.kind === "pageDown") insp.logScroll = Math.min(insp.logMaxScroll, insp.logScroll + insp.logPageSize);
     }
 
     if (key.kind === "char") {
@@ -294,7 +281,7 @@ class RanchPanelComponent {
         return;
       }
       if (ch === "c" && insp.pod.containers.length > 1) {
-        insp.containerIndex = (insp.containerIndex + 1) % insp.pod.containers.length;
+        this.state.cycleContainer();
         if (insp.view === "logs") void this.actions.loadPodLogs();
       }
       if (ch === "r") {

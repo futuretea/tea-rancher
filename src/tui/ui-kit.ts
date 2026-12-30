@@ -130,8 +130,8 @@ export function alignRow(left: string, right: string, width: number, minGap = 2)
 export function renderHintsBar(hints: readonly KeyHint[], width: number, theme: NormalizedTheme): string {
   const safeW = clampWidth(width);
   const formatOne = (h: KeyHint): string => `${theme.bold(theme.fg("accent", h.key))} ${theme.fg("dim", h.label)}`;
-  const sep = theme.fg("borderMuted", " · ");
-  const sepW = 3;
+  const sep = width < 60 ? "  " : theme.fg("borderMuted", " · ");
+  const sepW = visibleWidth(sep);
 
   const chosen: string[] = [];
   let used = 2;

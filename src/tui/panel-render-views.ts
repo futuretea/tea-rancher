@@ -7,6 +7,7 @@
  * - Inline Ranch Legend & Shortcut Guide (`?`)
  */
 
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { sanitizeInline } from "../fs-atomic.js";
 import { formatCpuMillis, formatMemoryBytes } from "../k8s-quantities.js";
 import type { PodHealthStatus, PodInfo, WorkloadSummary } from "../types.js";
@@ -46,16 +47,32 @@ export function animalBadge(pod: PodInfo): string {
 }
 
 export function renderHelpView(width: number, bodyRows: number, theme: NormalizedTheme): string[] {
+  const title = `  ${theme.bold(theme.fg("accent", "🐄 像素牧场图鉴"))}`;
+  if (width < 100) {
+    return [
+      title,
+      "  🐄 Deploy/RS  🐃 StatefulSet  🐕 DS",
+      "  🐑 Job/Pod  🌾 完成  🥚 等待  🚨 故障",
+      "  草地：绿 轻松 · 黄 偏忙 · 灰 隔离",
+      `  ${theme.bold("1-4")} 标签  [ ] 集群  ! 下个告警`,
+      "  ←→ 牧区  ↑↓ 选 Pod  i 节点详情",
+      "  Enter 详情  g 日志  a AI 诊断",
+      "  牧群：/ 搜索  f 异常  w 切负载",
+      "  详情：l 日志  c 容器  p 前次日志",
+      "  v 昼夜  Space 暂停  r 刷新  Esc 返回",
+    ].slice(0, bodyRows);
+  }
   const entries = [
-    `  ${theme.bold(theme.fg("accent", "🐄 像素牧场图鉴"))}`,
-    `  · ${theme.bold("动物映射")}: 🐄 Deploy/RS · 🐃 StatefulSet · 🐕 DaemonSet · 🐑 Job/Pod · 🌾 完成 · 🥚 待调度 · 🚨 故障`,
+    title,
+    `  · ${theme.bold("动物映射")}: 🐄 Deploy/RS · 🐃 StatefulSet · 🐕 DaemonSet · 🐑 Job/Pod · 🌾完成 · 🥚待调度 · 🚨故障`,
     `  · ${theme.bold("草地水位")}: 翠绿(<55%) · 浅黄(55–79%) · 焦黄微热(≥80%) · 灰石(NotReady/隔离) · 蓝栏(孵化栏)`,
     `  · ${theme.bold("牧场道具")}: 📡 CP 天线绿灯 · 💧 Worker 饮水槽 · 🏚 红谷仓(夜亮暖灯/告警红灯) · 风车随负载变速`,
     `  · ${theme.bold("天气昼夜")}: ☀晴朗(蝴蝶/萤火虫) · ⛅偏忙(微风) · ⛈告警(斜雨闪电) · 按 ${theme.bold(theme.fg("accent", "v"))} 切 ☀晴昼/🌇晚霞/🌙星夜`,
     `  ${theme.bold(theme.fg("accent", "⌨ 高效快捷键"))}`,
     `  · ${theme.bold("1-4")} 直达标签 · ${theme.bold("←/→")} 切牧区 · ${theme.bold("↑/↓")} 选牛羊 · ${theme.bold("!")} 一键瞬移到下一处告警`,
     `  · ${theme.bold("Enter")} 详情 · ${theme.bold("g")} 直达 Pod 日志 · ${theme.bold("i")} 节点详情 · ${theme.bold("a")} 一键交给 Tea Agent AI 诊断`,
-    `  · ${theme.bold("[ / ]")} 或 ${theme.bold("c")} 切换集群 · ${theme.bold("w")} 在牧群页切 Pods/Workloads · ${theme.bold("Space")} 暂停/续动 · ${theme.bold("r")} 刷新`,
+    `  · ${theme.bold("[ / ]")} 切换集群 · ${theme.bold("Space")} 暂停/续动 · ${theme.bold("r")} 刷新 · ${theme.bold("Esc")} 返回或关闭`,
+    `  · ${theme.bold("牧群")} / 搜索 · f 仅异常 · w 切负载    ${theme.bold("详情")} l 日志 · c 切容器 · p 前次日志`,
   ];
   return entries.slice(0, Math.max(4, bodyRows)).map((line) => fitLine(line, width));
 }
@@ -76,31 +93,34 @@ export function renderHerdTab(
   const subToggle = isWorkloads
     ? `${theme.fg("dim", `Pods(${podsTotal})`)} ${theme.bold(theme.fg("accent", `[Workloads(${wlTotal})]`))}`
     : `${theme.bold(theme.fg("accent", `[Pods(${podsTotal})]`))} ${theme.fg("dim", `Workloads(${wlTotal})`)}`;
-  const filterTag = state.herdFilter ? ` · /${sanitizeInline(state.herdFilter)}` : "";
-  const nsTag = state.herdNamespace ? ` · ns=${sanitizeInline(state.herdNamespace)}` : "";
-  const alertTag = state.herdAlertsOnly ? ` ${theme.fg("warning", "[仅异常]")}` : "";
-
-  const items = isWorkloads ? state.filteredWorkloads : state.filteredPods;
-  lines.push(
-    alignRow(
-      `  ${subToggle}${theme.fg("muted", `${nsTag}${filterTag}`)}${alertTag}`,
-      theme.fg("dim", `w 切换 · ${items.length} 项`),
-      width,
-    ),
-  );
-  lines.push(renderRule(width, theme, "─", "borderMuted"));
+  const preview = state.herdQuery !== state.herdFilter;
+  const filters = [
+    state.herdAlertsOnly ? theme.fg("warning", "仅异常") : "",
+    state.herdNamespace ? `ns=${sanitizeInline(state.herdNamespace)}` : "",
+    state.herdQuery && state.inputMode !== "filter_herd" ? `/${sanitizeInline(state.herdQuery)}` : "",
+  ].filter(Boolean);
+  const workloads = isWorkloads ? state.filteredWorkloads : [];
+  const pods = isWorkloads ? [] : state.filteredPods;
+  const total = isWorkloads ? workloads.length : pods.length;
+  const count = width < 56 ? `${total} 项` : `w 切换 · ${total} 项`;
+  lines.push(alignRow(`  ${subToggle}`, theme.fg("dim", count), width));
+  lines.push(filters.length
+    ? fitLine(`  ${filters.join(" · ")}`, width)
+    : renderRule(width, theme, "─", "borderMuted"));
 
   const listCap = Math.max(3, bodyRows - 3);
-  if (items.length === 0) {
-    lines.push(
-      fitLine(`  ${theme.fg("dim", "当前筛选条件下暂无结果。按 f 切状态、n 切命名空间、w 切视图或 / 清空搜索。")}`, width),
-    );
+  if (total === 0) {
+    let hint = "r 刷新";
+    if (state.inputMode === "filter_herd") hint = "Ctrl+U 清空 · Esc 取消";
+    else if (state.herdQuery) hint = "按 / 修改或清空搜索";
+    else if (state.herdNamespace) hint = "n 切换命名空间";
+    else if (state.herdAlertsOnly) hint = "f 查看全部";
+    lines.push(fitLine(`  ${theme.fg("muted", `暂无结果 · ${hint}`)}`, width));
     return lines;
   }
 
   if (isWorkloads) {
-    const workloads = state.filteredWorkloads;
-    const cursor = Math.max(0, Math.min(state.workloadCursor, workloads.length - 1));
+    const cursor = preview ? 0 : Math.max(0, Math.min(state.workloadCursor, workloads.length - 1));
     const win = computeWindow(workloads.length, cursor, listCap);
     for (let i = win.start; i < win.end; i += 1) {
       const w = workloads[i]!;
@@ -119,8 +139,7 @@ export function renderHerdTab(
     return lines;
   }
 
-  const pods = state.filteredPods;
-  const cursor = Math.max(0, Math.min(state.herdCursor, pods.length - 1));
+  const cursor = preview ? 0 : Math.max(0, Math.min(state.herdCursor, pods.length - 1));
   const win = computeWindow(pods.length, cursor, listCap);
 
   for (let i = win.start; i < win.end; i += 1) {
@@ -230,7 +249,7 @@ export function renderConnectTab(
     ),
   );
 
-  const listCap = Math.max(3, bodyRows - 6);
+  const listCap = bodyRows - lines.length;
   if (state.clusters.length === 0) {
     lines.push(
       fitLine(`  ${theme.fg("dim", "暂无集群列表。按 u 配置 Server URL、t 配置 Token（支持直接粘贴），或按 d 体验模拟牧场。")}`, width),
@@ -247,9 +266,55 @@ export function renderConnectTab(
     const prefix = selected ? theme.bold(theme.fg("accent", "▸ ")) : "  ";
     const activeMark = active ? theme.fg("success", " ●") : "";
     const left = `${prefix}${selected ? theme.bold(c.name) : c.name}${activeMark} ${theme.fg("dim", `(${c.id})`)}`;
-    const right = theme.fg("muted", `${c.provider} · ${c.k8sVersion || c.state} · ${c.nodeCount}n`);
+    const details = width < 60 ? `${c.nodeCount} 节点` : `${c.provider} · ${c.k8sVersion || c.state} · ${c.nodeCount}n`;
+    const right = theme.fg("muted", details);
     rowMap.set(startLineY + lines.length, i);
     lines.push(alignRow(left, right, width));
+  }
+  return lines;
+}
+
+function renderPodLogs(
+  inspector: PodInspectorState,
+  width: number,
+  rows: number,
+  theme: NormalizedTheme,
+): string[] {
+  const container = inspector.pod.containers[inspector.containerIndex];
+  const name = container ? (container.isInit ? "init:" : "") + container.name : "(default)";
+  const mode = inspector.previousLogs ? theme.fg("warning", "前次日志") : "容器日志";
+  const position = inspector.pod.containers.length > 1 ? ` #${inspector.containerIndex + 1}` : "";
+  const title = `  ${mode}${position}: ${theme.bold(name)}`;
+  if (inspector.logsLoading) return [title, theme.fg("muted", "  正在拉取只读容器日志…")];
+  if (inspector.logsError) {
+    const message = `  r 重试 · ${sanitizeInline(inspector.logsError)}`;
+    return [title, ...wrapLine(message, width).slice(0, rows - 1).map((line) => theme.fg("error", line))];
+  }
+
+  const logs = inspector.logs;
+  const wrapped = (logs?.lines ?? []).flatMap((raw) => {
+    const clean = sanitizeInline(raw);
+    const tone: TuiThemeColor = /\b(fatal|error|oom|panic|exception)\b/i.test(clean)
+      ? "error" : /\bwarn/i.test(clean) ? "warning" : "text";
+    return wrapLine(clean, width - 2).map((text, i) => ({ text, tone, continuation: i > 0 }));
+  });
+  const cap = Math.max(1, rows - 1);
+  const atTail = inspector.logScroll >= inspector.logMaxScroll;
+  inspector.logPageSize = cap;
+  inspector.logMaxScroll = Math.max(0, wrapped.length - cap);
+  const start = atTail ? inspector.logMaxScroll : Math.min(inspector.logScroll, inspector.logMaxScroll);
+  inspector.logScroll = start;
+  const end = Math.min(start + cap, wrapped.length);
+  const progress = wrapped.length > cap ? `↑↓ ${start + 1}-${end}/${wrapped.length}` : `${logs?.lines.length ?? 0} 行`;
+  const warning = logs?.truncated ? theme.fg("warning", "已截断") : "";
+  const fullStatus = warning ? `${warning} ${progress}` : progress;
+  const status = visibleWidth(title) + visibleWidth(fullStatus) + 2 <= width
+    ? fullStatus : warning || (wrapped.length > cap ? "↑↓" : "");
+  const lines = [alignRow(title, warning ? status : theme.fg("dim", status), width)];
+  if (!wrapped.length) lines.push(theme.fg("dim", "  暂无日志输出 · r 刷新"));
+  for (const { text, tone, continuation } of wrapped.slice(start, end)) {
+    const prefix = continuation ? theme.fg("dim", "↳ ") : "  ";
+    lines.push(prefix + theme.fg(tone, text));
   }
   return lines;
 }
@@ -263,7 +328,6 @@ export function renderPodInspector(
 ): string[] {
   const lines: string[] = [];
   const pod = inspector.pod;
-  const activeContainer = pod.containers[inspector.containerIndex] ?? pod.containers[0];
 
   lines.push(
     alignRow(
@@ -272,6 +336,10 @@ export function renderPodInspector(
       width,
     ),
   );
+  if (inspector.view === "logs") {
+    lines.push(renderRule(width, theme));
+    return [...lines, ...renderPodLogs(inspector, width, bodyRows - lines.length, theme)];
+  }
   lines.push(
     fitLine(
       `  Node: ${theme.fg("text", pod.nodeName || "unscheduled")}  Owner: ${theme.fg("muted", `${pod.ownerKind}/${pod.ownerName}`)}  IP: ${theme.fg("muted", pod.podIP || "-")}  Age: ${pod.age}`,
@@ -288,68 +356,29 @@ export function renderPodInspector(
   lines.push(
     alignRow(
       `  CPU: ${theme.fg("accent", cpuInfo)}   MEM: ${theme.fg("accent", memInfo)}`,
-      theme.fg("dim", inspector.view === "logs" ? "[日志视图 · l 切详情]" : "[详情视图 · l 看日志]"),
+      width >= 72 ? theme.fg("dim", "[详情视图 · l 看日志]") : "",
       width,
     ),
   );
   lines.push(renderRule(width, theme, "─", "borderMuted"));
 
-  const contentRows = Math.max(4, bodyRows - 5);
-
-  if (inspector.view === "logs") {
-    const cName = activeContainer
-      ? `${activeContainer.isInit ? "init:" : ""}${activeContainer.name}`
-      : "(default)";
-    const prevBadge = inspector.previousLogs ? theme.fg("warning", " [--previous]") : "";
-    lines.push(
-      alignRow(
-        `  容器日志: ${theme.bold(cName)}${prevBadge}`,
-        theme.fg("dim", inspector.logs ? `${inspector.logs.lines.length} 行` : ""),
-        width,
-      ),
-    );
-    const logCap = Math.max(3, contentRows - 1);
-    if (inspector.logsLoading) {
-      lines.push(fitLine(`  ${theme.fg("muted", "正在拉取只读容器日志…")}`, width));
-      return lines;
-    }
-    if (inspector.logsError) {
-      lines.push(fitLine(`  ${theme.fg("error", sanitizeInline(inspector.logsError))}`, width));
-      return lines;
-    }
-    const logLines = inspector.logs?.lines ?? [];
-    if (logLines.length === 0) {
-      inspector.logMaxScroll = 0;
-      inspector.logScroll = 0;
-      lines.push(fitLine(`  ${theme.fg("dim", "(无日志输出)")}`, width));
-      return lines;
-    }
-    const maxScroll = Math.max(0, logLines.length - logCap);
-    inspector.logMaxScroll = maxScroll;
-    const start = Math.max(0, Math.min(inspector.logScroll, maxScroll));
-    inspector.logScroll = start;
-    const slice = logLines.slice(start, start + logCap);
-    for (const raw of slice) {
-      const clean = sanitizeInline(raw);
-      const tone: TuiThemeColor = /\b(fatal|error|oom|panic|exception)\b/i.test(clean)
-        ? "error"
-        : /\bwarn/i.test(clean)
-          ? "warning"
-          : "text";
-      lines.push(fitLine(`  ${theme.fg(tone, clean)}`, width));
-    }
-    return lines;
-  }
-
-  lines.push(fitLine(`  ${theme.bold("容器状态")} (${pod.readyContainers}/${pod.totalContainers} Ready)`, width));
-  for (const c of pod.containers.slice(0, Math.max(2, Math.floor(contentRows / 2)))) {
+  const contentRows = bodyRows - lines.length;
+  const total = pod.containers.length;
+  const selection = total > 1 ? theme.fg("accent", `c 切换 ${inspector.containerIndex + 1}/${total}`) : "";
+  lines.push(alignRow(`  ${theme.bold("容器状态")} (${pod.readyContainers}/${pod.totalContainers} Ready)`, selection, width));
+  const win = computeWindow(total, inspector.containerIndex, Math.floor(contentRows / 2));
+  for (let i = win.start; i < win.end; i++) {
+    const c = pod.containers[i]!;
+    const marker = i === inspector.containerIndex ? theme.fg("accent", "▸ ") : "  ";
     const icon = c.ready ? theme.fg("success", "●") : theme.fg("error", "●");
     const initTag = c.isInit ? theme.fg("dim", "init:") : "";
-    const reason = c.reason ? ` (${c.reason}${c.lastStateReason ? ` · prev:${c.lastStateReason}` : ""})` : "";
+    const previous = c.lastStateReason ? `prev:${c.lastStateReason}` : "";
+    const reason = [c.reason, previous].filter(Boolean).join(" · ");
+    const detail = width < 60 ? previous || c.reason || c.state : reason ? `${c.state} (${reason})` : c.state;
     lines.push(
       alignRow(
-        `    ${icon} ${initTag}${theme.bold(c.name)} ${theme.fg("dim", c.image)}`,
-        `${theme.fg(c.ready ? "success" : "warning", `${c.state}${reason}`)} ↻${c.restartCount}`,
+        `${marker}${icon} ${initTag}${theme.bold(c.name)} ${theme.fg("dim", c.image)}`,
+        `${theme.fg(c.ready ? "success" : "warning", detail)} ↻${c.restartCount}`,
         width,
       ),
     );
@@ -359,7 +388,8 @@ export function renderPodInspector(
     (e) => e.namespace === pod.namespace && e.involvedName === pod.name,
   );
   lines.push(fitLine(`  ${theme.bold("关联事件")} (${relatedEvents.length})`, width));
-  const remRows = Math.max(1, contentRows - lines.length + 4);
+  const remRows = bodyRows - lines.length;
+  if (remRows <= 0) return lines;
   if (relatedEvents.length === 0) {
     lines.push(fitLine(`    ${theme.fg("dim", "近期无相关事件。")}`, width));
   } else {
@@ -411,7 +441,7 @@ export function renderNodeInspector(
   lines.push(renderRule(width, theme, "─", "borderMuted"));
   lines.push(fitLine(`  ${theme.bold(`节点上的牧群 (${inspector.pods.length} Pods · Enter 查看 Pod 详情)`)}`, width));
 
-  const listCap = Math.max(3, bodyRows - lines.length);
+  const listCap = bodyRows - lines.length;
   if (inspector.pods.length === 0) {
     lines.push(fitLine(`  ${theme.fg("dim", "该节点暂无运行中的 Pod。")}`, width));
     return lines;

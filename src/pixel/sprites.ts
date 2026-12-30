@@ -6,180 +6,113 @@
 
 import type { PodAnimalKind, PodHealthStatus } from "../types.js";
 
+// Front-facing portraits use the whole cell for a recognizable face. Only
+// the ears or horns move, so the eyes stay aligned between idle frames.
 export const COW_FRAMES: readonly (readonly string[])[] = [
   [
-    ".H..H...",
-    "WWWWWW..",
-    "WSWWWSW.",
-    "PWWWWWW.",
-    ".WWSSWW.",
-    ".F...F..",
+    "..H...H..",
+    "SSWWWWWSS",
+    ".WWWWWWW.",
+    ".WSWWWSW.",
+    ".WWWWWWW.",
+    "..PPPPP..",
+    "..PpPpP..",
   ],
   [
-    "........",
-    ".H..H...",
-    "WWWWWW..",
-    "PWWSSWW.",
-    ".WSWWWSW",
-    ".F...F..",
+    "..H...H..",
+    ".SWWWWWS.",
+    "SSWWWWWSS",
+    ".WSWWWSW.",
+    ".WWWWWWW.",
+    "..PPPPP..",
+    "..PpPpP..",
   ],
   [
-    ".H..H...",
-    "WWWWWW.W",
-    "WSWWWSW.",
-    "PWWWWWW.",
-    ".WWSSWW.",
-    ".F..F...",
-  ],
-];
-
-export const COW_WARNING_FRAMES: readonly (readonly string[])[] = [
-  [
-    "...A....",
-    ".H..H...",
-    "WWWWWW..",
-    "WSWWWSW.",
-    "PWWSSWW.",
-    ".F...F..",
-  ],
-  [
-    "...Z....",
-    ".H..H...",
-    "WWWWWW..",
-    "PWWSSWW.",
-    ".WSWWWSW",
-    ".F...F..",
-  ],
-];
-
-export const COW_SICK_FRAMES: readonly (readonly string[])[] = [
-  [
-    "..M..R..",
-    "...M.Z..",
-    ".H..H...",
-    "XXXXXX..",
-    "XRXSXXR.",
-    "PXXXXXF.",
-  ],
-  [
-    "...M.Z..",
-    "..m..R..",
-    ".H..H...",
-    "XXXXXX..",
-    "XRXXSXR.",
-    ".FXXXXP.",
+    "..H...H..",
+    "SSWWWWWS.",
+    ".SWWWWWSS",
+    ".WSWWWSW.",
+    ".WWWWWWW.",
+    "..PPPPP..",
+    "..PpPpP..",
   ],
 ];
 
 export const BULL_FRAMES: readonly (readonly string[])[] = [
   [
-    "H...H...",
-    "DDBBBB..",
-    "DBBBBBW.",
-    "GDDDDDB.",
-    ".BBBBBB.",
-    ".F...F..",
+    "H.......H",
+    "HH.BBB.HH",
+    ".HHBBBHH.",
+    ".DBBBBBD.",
+    ".BWBBBWB.",
+    "..CCCCC..",
+    "...DGD...",
   ],
   [
-    "H...H...",
-    "DDBBBB..",
-    "GDDDDDB.",
-    "DBBBBBW.",
-    ".BBBBBB.",
-    ".F..F...",
-  ],
-];
-
-export const BULL_SICK_FRAMES: readonly (readonly string[])[] = [
-  [
-    "..M..R..",
-    "...M.Z..",
-    "H...H...",
-    "DDBBBB..",
-    "DRBBRBB.",
-    ".F...F..",
-  ],
-  [
-    "...M.Z..",
-    "..m..R..",
-    "H...H...",
-    "DDBBBB..",
-    "DBRBRBB.",
-    ".F...F..",
+    ".........",
+    "HH.BBB.HH",
+    "HHHBBBHHH",
+    ".DBBBBBD.",
+    ".BWBBBWB.",
+    "..CCCCC..",
+    "...DGD...",
   ],
 ];
 
 export const DOG_FRAMES: readonly (readonly string[])[] = [
   [
-    ".O..O..",
-    ".OOOO..",
-    "SOOOC.O",
-    ".TTTOO.",
-    ".O..O..",
-    ".F..F..",
+    ".D.....D.",
+    ".DD...DD.",
+    ".OOOCOOO.",
+    ".OSOCOSO.",
+    ".OOCCCOO.",
+    "..CCSCC..",
+    "...TTT...",
   ],
   [
-    ".O..O..",
-    ".OOOO.O",
-    "SOOOC..",
-    ".TTTOO.",
-    ".O..O..",
-    ".F..F..",
-  ],
-];
-
-export const DOG_SICK_FRAMES: readonly (readonly string[])[] = [
-  [
-    "..M.R..",
-    ".O..O..",
-    "ROOOC..",
-    ".TTTOO.",
-    ".O..O..",
-    ".F..F..",
-  ],
-  [
-    "...mZ..",
-    ".O..O..",
-    "ROOOC..",
-    ".TTTOO.",
-    ".O..O..",
-    ".F..F..",
+    ".......D.",
+    "DD....DD.",
+    ".OOOCOOO.",
+    ".OSOCOSO.",
+    ".OOCCCOO.",
+    "..CCSCC..",
+    "...TTT...",
   ],
 ];
 
 export const SHEEP_FRAMES: readonly (readonly string[])[] = [
   [
-    "..LLLL.",
-    ".LLVLLL",
-    "KKLLLLL",
-    ".LVLLLL",
-    "..F..F.",
+    "..LL.LL..",
+    ".LLLLLLL.",
+    "LLLLLLLLL",
+    "KKKKKKKKK",
+    ".LKWKWKL.",
+    "..LKKKL..",
+    "...LLL...",
   ],
   [
-    "..LLLL.",
-    ".LLLLVL",
-    "KKLLLLL",
-    ".LLLLVL",
-    ".F..F..",
+    "..LL.LL..",
+    ".LLLLLLL.",
+    "LLLLLLLLL",
+    ".KKKKKKK.",
+    "KLKWKWKLK",
+    "..LKKKL..",
+    "...LLL...",
   ],
 ];
 
-export const SHEEP_SICK_FRAMES: readonly (readonly string[])[] = [
-  [
-    "..M.R..",
-    "..LLLL.",
-    "KRLLVLL",
-    ".LVLLLL",
-    "..F..F.",
-  ],
-  [
-    "...mZ..",
-    "..LLLL.",
-    "KRLLLLV",
-    ".LLLLVL",
-    "..F..F.",
-  ],
-];
+// Tint the horns, ears or fleece without changing the face.
+function sickFrames(frames: readonly (readonly string[])[], coat: string): string[][] {
+  return frames.slice(0, 2).map((frame) => frame.map((row) => row.replaceAll(coat, "X")));
+}
+
+export const COW_WARNING_FRAMES: readonly (readonly string[])[] = COW_FRAMES.slice(0, 2).map(
+  (frame) => frame.map((row) => row.replaceAll("H", "Z")),
+);
+export const COW_SICK_FRAMES: readonly (readonly string[])[] = sickFrames(COW_FRAMES, "H");
+export const BULL_SICK_FRAMES: readonly (readonly string[])[] = sickFrames(BULL_FRAMES, "H");
+export const DOG_SICK_FRAMES: readonly (readonly string[])[] = sickFrames(DOG_FRAMES, "D");
+export const SHEEP_SICK_FRAMES: readonly (readonly string[])[] = sickFrames(SHEEP_FRAMES, "L");
 
 export const EGG_FRAMES: readonly (readonly string[])[] = [
   [

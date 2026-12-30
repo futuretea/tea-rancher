@@ -1,6 +1,8 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { PixelCanvas } from "../src/pixel/canvas.js";
+import { SPRITE_COLORS } from "../src/pixel/palette.js";
+import { selectPodSprite } from "../src/pixel/sprites.js";
 import { renderRanchScene } from "../src/pixel/ranch-scene.js";
 import { RanchService } from "../src/ranch-service.js";
 
@@ -14,6 +16,70 @@ describe("UTF-8 half-block pixel canvas & ranch scene", () => {
     for (const line of lines) {
       expect(visibleWidth(line)).toBe(40);
       expect(line.endsWith("\x1b[0m")).toBe(true);
+    }
+  });
+
+  it("keeps every animal frame rectangular, distinct and fully colored", () => {
+    for (const health of ["healthy", "error", "warning"] as const) {
+      for (let tick = 0; tick < 6; tick++) {
+        const shapes = new Set<string>();
+        for (const kind of ["cow", "bull", "dog", "sheep"] as const) {
+          const sprite = selectPodSprite(kind, health, tick);
+          expect(sprite.every((row) => row.length === sprite[0]!.length)).toBe(true);
+          expect([...sprite.join("")].every((p) => p === "." || SPRITE_COLORS[p])).toBe(true);
+          shapes.add(sprite.join(""));
+        }
+        expect(shapes.size).toBe(4);
+      }
+    }
+  });
+
+  it("keeps error and warning marks inside distinct clickable animals across moods and frames", async () => {
+    const service = new RanchService({ agentDir: "/tmp/nonexistent-tea-rancher-test", env: { TEA_RANCHER_DEMO: "1" } });
+    const snap = await service.getSnapshot("demo-prod");
+    const index = snap.paddocks.findIndex((p) => p.pods[0]?.health === "error");
+    const pad = snap.paddocks[index]!;
+    for (const animalKind of ["cow", "bull", "dog", "sheep"] as const) {
+      const pods = pad.pods.map((pod) => ({ ...pod, animalKind }));
+      const snapshot = { ...snap, paddocks: [{ ...pad, pods }] };
+      for (const mood of ["day", "sunset", "night"] as const) {
+        for (let animTick = 0; animTick < 6; animTick++) {
+          const scene = renderRanchScene(snapshot, {
+            widthCols: 40, canvasRows: 8, animTick, mood, selectedSlotIndex: 0, selectedPodIndex: animTick % 2,
+          });
+          const [error, warning] = scene.animalHits;
+          expect(error?.pod.health).toBe("error");
+          expect(warning?.pod.health).toBe("warning");
+          for (const hit of [error!, warning!]) {
+            const body = scene.lines.slice(hit.yRowStart, hit.yRowEnd + 1)
+              .map((line) => sliceByColumn(line, hit.xStart, hit.xEnd - hit.xStart + 1)).join("");
+            const mark = hit === error ? SPRITE_COLORS.r! : SPRITE_COLORS.Z!;
+            expect(body).toContain(mark.join(";"));
+          }
+        }
+      }
+    }
+  });
+
+  it("keeps hit targets disjoint and every selected pod reachable across herd windows", async () => {
+    const service = new RanchService({ agentDir: "/tmp/nonexistent-tea-rancher-test", env: { TEA_RANCHER_DEMO: "1" } });
+    const snap = await service.getSnapshot("demo-prod");
+    const selectedSlotIndex = 2;
+    const pods = snap.paddocks[selectedSlotIndex]!.pods;
+    for (const widthCols of [40, 58, 80, 92, 100, 132]) {
+      for (const canvasRows of [6, 8, 11, 12, 15, 18]) {
+        for (const [selectedPodIndex, pod] of pods.entries()) {
+          const scene = renderRanchScene(snap, { widthCols, canvasRows, animTick: 3, selectedSlotIndex, selectedPodIndex });
+          expect(scene.animalHits.some((hit) => hit.pod === pod && hit.podIndex === selectedPodIndex)).toBe(true);
+          const meta = scene.paddockMetas.find((m) => m.slotIndex === selectedSlotIndex)!;
+          expect(meta.visiblePodCount + meta.hiddenPodCount).toBe(pods.length);
+          for (const a of scene.animalHits) {
+            const overlap = scene.animalHits.some((b) => a !== b && a.xStart <= b.xEnd && b.xStart <= a.xEnd
+              && a.yRowStart <= b.yRowEnd && b.yRowStart <= a.yRowEnd);
+            expect(overlap).toBe(false);
+          }
+        }
+      }
     }
   });
 
