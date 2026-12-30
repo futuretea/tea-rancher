@@ -63,6 +63,13 @@ export function classifyAnimalKind(ownerKind: string): PodAnimalKind {
   return "cow";
 }
 
+const NODE_PROBLEM_CONDITIONS = new Set([
+  "MemoryPressure",
+  "DiskPressure",
+  "PIDPressure",
+  "NetworkUnavailable",
+]);
+
 const ERROR_CONTAINER_REASONS = new Set([
   "CrashLoopBackOff",
   "ImagePullBackOff",
@@ -194,7 +201,7 @@ export function normalizeNode(
   const ready = readyCond?.status === "True";
   const unschedulable = Boolean(spec.unschedulable);
   const pressureConds = conditions
-    .filter((c) => c.type !== "Ready" && c.status === "True")
+    .filter((c) => NODE_PROBLEM_CONDITIONS.has(c.type) && c.status === "True")
     .map((c) => c.type);
 
   const statusTokens = [ready ? "Ready" : "NotReady"];

@@ -283,9 +283,11 @@ export class RancherClient {
     if (req.timestamps) params.set("timestamps", "true");
     if (req.previous) params.set("previous", "true");
 
+    // Kubernetes apiserver rejects strict `Accept: text/plain` with HTTP 406;
+    // match client-go by advertising `application/json, */*` for log streams.
     const { body, truncated } = await this.http.getText(
       `${base}/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(pod)}/log?${params.toString()}`,
-      { accept: "text/plain", maxBytes: MAX_LOG_BYTES, signal },
+      { accept: "application/json, */*", maxBytes: MAX_LOG_BYTES, signal },
     );
 
     // Always redact configured & pattern secrets BEFORE splitting or filtering.

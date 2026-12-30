@@ -49,7 +49,10 @@ describe("RancherHttpClient & RancherClient (strictly read-only)", () => {
                   status: {
                     allocatable: { cpu: "4", memory: "8Gi", pods: "110" },
                     capacity: { cpu: "4", memory: "8Gi", pods: "110" },
-                    conditions: [{ type: "Ready", status: "True" }],
+                    conditions: [
+                      { type: "Ready", status: "True" },
+                      { type: "EtcdIsVoter", status: "True" },
+                    ],
                     nodeInfo: { kubeletVersion: "v1.31.2+rke2r1", osImage: "Ubuntu 24.04" },
                   },
                 },
@@ -113,6 +116,7 @@ describe("RancherHttpClient & RancherClient (strictly read-only)", () => {
 
     const nodes = await client.listNodes("c-prod1", metrics);
     expect(nodes[0]!.ready).toBe(true);
+    expect(nodes[0]!.status).toBe("Ready");
     expect(nodes[0]!.cpuAllocatableMillis).toBe(4000);
 
     const pods = await client.listPods("c-prod1", { metrics });
@@ -126,6 +130,7 @@ describe("RancherHttpClient & RancherClient (strictly read-only)", () => {
       podName: "web-1",
       grep: "error",
     });
+    expect(seen.find((r) => r.url.includes("/log?"))?.headers.Accept).toBe("application/json, */*");
     expect(logs.lines).toHaveLength(2);
     expect(logs.lines.join("\n")).not.toContain("secret-jwt-123");
     expect(logs.lines.join("\n")).toContain("Bearer [REDACTED]");
