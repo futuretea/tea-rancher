@@ -1,14 +1,16 @@
 /**
- * Secondary tab & inspector renderers for the `/rancher` TUI panel:
- * - Herd (Pods/Workloads) table
+ * Secondary tab, help guide, and inspector renderers for `/rancher`:
+ * - Herd tab (Pods & Workloads sub-views)
  * - Events stream
  * - Connect / Clusters management
  * - Pod & Node Inspector sub-views
+ * - Inline Ranch Legend & Shortcut Guide (`?`)
  */
 
 import { sanitizeInline } from "../fs-atomic.js";
 import { formatCpuMillis, formatMemoryBytes } from "../k8s-quantities.js";
-import type { PodHealthStatus, PodInfo } from "../types.js";
+import type { PodHealthStatus, PodInfo, WorkloadSummary } from "../types.js";
+import type { NodeInspectorState, PodInspectorState, RanchPanelState } from "./panel-state.js";
 import {
   type NormalizedTheme,
   type TuiThemeColor,
@@ -19,13 +21,18 @@ import {
   renderRule,
   wrapLine,
 } from "./ui-kit.js";
-import type { NodeInspectorState, PodInspectorState, RanchPanelState } from "./panel-state.js";
 
 export function healthColor(health: PodHealthStatus): TuiThemeColor {
   if (health === "error") return "error";
   if (health === "warning" || health === "pending") return "warning";
   if (health === "healthy") return "success";
   return "muted";
+}
+
+function workloadHealthColor(health: WorkloadSummary["health"]): TuiThemeColor {
+  if (health === "down") return "error";
+  if (health === "degraded" || health === "progressing") return "warning";
+  return "success";
 }
 
 export function animalBadge(pod: PodInfo): string {
@@ -38,6 +45,21 @@ export function animalBadge(pod: PodInfo): string {
   return "🐄";
 }
 
+export function renderHelpView(width: number, bodyRows: number, theme: NormalizedTheme): string[] {
+  const entries = [
+    `  ${theme.bold(theme.fg("accent", "🐄 像素牧场图鉴"))}`,
+    `  · ${theme.bold("动物映射")}: 🐄 Deploy/RS · 🐃 StatefulSet · 🐕 DaemonSet · 🐑 Job/Pod · 🌾 完成 · 🥚 待调度 · 🚨 故障`,
+    `  · ${theme.bold("草地水位")}: 翠绿(<55%) · 浅黄(55–79%) · 焦黄微热(≥80%) · 灰石(NotReady/隔离) · 蓝栏(孵化栏)`,
+    `  · ${theme.bold("牧场道具")}: 📡 CP 天线绿灯 · 💧 Worker 饮水槽 · 🏚 红谷仓(夜亮暖灯/告警红灯) · 风车随负载变速`,
+    `  · ${theme.bold("天气昼夜")}: ☀晴朗(蝴蝶/萤火虫) · ⛅偏忙(微风) · ⛈告警(斜雨闪电) · 按 ${theme.bold(theme.fg("accent", "v"))} 切 ☀晴昼/🌇晚霞/🌙星夜`,
+    `  ${theme.bold(theme.fg("accent", "⌨ 高效快捷键"))}`,
+    `  · ${theme.bold("1-4")} 直达标签 · ${theme.bold("←/→")} 切牧区 · ${theme.bold("↑/↓")} 选牛羊 · ${theme.bold("!")} 一键瞬移到下一处告警`,
+    `  · ${theme.bold("Enter")} 详情 · ${theme.bold("g")} 直达 Pod 日志 · ${theme.bold("i")} 节点详情 · ${theme.bold("a")} 一键交给 Tea Agent AI 诊断`,
+    `  · ${theme.bold("[ / ]")} 或 ${theme.bold("c")} 切换集群 · ${theme.bold("w")} 在牧群页切 Pods/Workloads · ${theme.bold("Space")} 暂停/续动 · ${theme.bold("r")} 刷新`,
+  ];
+  return entries.slice(0, Math.max(4, bodyRows)).map((line) => fitLine(line, width));
+}
+
 export function renderHerdTab(
   state: RanchPanelState,
   width: number,
@@ -47,27 +69,57 @@ export function renderHerdTab(
   startLineY: number,
 ): string[] {
   const lines: string[] = [];
-  const pods = state.filteredPods;
-  const totalPods = state.snapshot?.allPods.length ?? 0;
+  const isWorkloads = state.herdSubView === "workloads";
+  const podsTotal = state.snapshot?.allPods.length ?? 0;
+  const wlTotal = state.snapshot?.workloads.length ?? 0;
 
-  const filterTag = state.herdFilter ? `筛选: "${sanitizeInline(state.herdFilter)}"` : "筛选: 全部";
-  const nsTag = state.herdNamespace ? `ns=${sanitizeInline(state.herdNamespace)}` : "ns=ALL";
-  const alertTag = state.herdAlertsOnly ? theme.fg("warning", "[仅异常]") : theme.fg("dim", "[全部状态]");
+  const subToggle = isWorkloads
+    ? `${theme.fg("dim", `Pods(${podsTotal})`)} ${theme.bold(theme.fg("accent", `[Workloads(${wlTotal})]`))}`
+    : `${theme.bold(theme.fg("accent", `[Pods(${podsTotal})]`))} ${theme.fg("dim", `Workloads(${wlTotal})`)}`;
+  const filterTag = state.herdFilter ? ` · /${sanitizeInline(state.herdFilter)}` : "";
+  const nsTag = state.herdNamespace ? ` · ns=${sanitizeInline(state.herdNamespace)}` : "";
+  const alertTag = state.herdAlertsOnly ? ` ${theme.fg("warning", "[仅异常]")}` : "";
+
+  const items = isWorkloads ? state.filteredWorkloads : state.filteredPods;
   lines.push(
     alignRow(
-      `  ${theme.fg("accent", filterTag)}  ${theme.fg("muted", nsTag)}  ${alertTag}`,
-      theme.fg("dim", `${pods.length}/${totalPods} Pods`),
+      `  ${subToggle}${theme.fg("muted", `${nsTag}${filterTag}`)}${alertTag}`,
+      theme.fg("dim", `w 切换 · ${items.length} 项`),
       width,
     ),
   );
   lines.push(renderRule(width, theme, "─", "borderMuted"));
 
   const listCap = Math.max(3, bodyRows - 3);
-  if (pods.length === 0) {
-    lines.push(fitLine(`  ${theme.fg("dim", "当前筛选条件下没有 Pod。按 f 切状态、n 切命名空间或 / 清空筛选。")}`, width));
+  if (items.length === 0) {
+    lines.push(
+      fitLine(`  ${theme.fg("dim", "当前筛选条件下暂无结果。按 f 切状态、n 切命名空间、w 切视图或 / 清空搜索。")}`, width),
+    );
     return lines;
   }
 
+  if (isWorkloads) {
+    const workloads = state.filteredWorkloads;
+    const cursor = Math.max(0, Math.min(state.workloadCursor, workloads.length - 1));
+    const win = computeWindow(workloads.length, cursor, listCap);
+    for (let i = win.start; i < win.end; i += 1) {
+      const w = workloads[i]!;
+      const selected = i === cursor;
+      const prefix = selected ? theme.bold(theme.fg("accent", "▸ ")) : "  ";
+      const icon = w.kind === "StatefulSet" ? "🐃" : w.kind === "DaemonSet" ? "🐕" : "🐄";
+      const ratio = theme.bold(theme.fg(workloadHealthColor(w.health), `${w.ready}/${w.desired} ${w.health.toUpperCase()}`));
+      const left = `${prefix}${icon} ${theme.fg("dim", w.kind.slice(0, 3))} ${theme.fg("muted", `${w.namespace}/`)}${selected ? theme.bold(w.name) : w.name}`;
+      const right = width >= 84 ? `${ratio}  ${theme.fg("dim", w.age)}` : ratio;
+      rowMap.set(startLineY + lines.length, i);
+      lines.push(alignRow(left, right, width));
+    }
+    if (workloads.length > listCap) {
+      lines.push(fitLine(`  ${theme.fg("dim", `显示 ${win.start + 1}-${win.end} / 共 ${workloads.length} 个工作负载 · Enter 筛出对应 Pods`)}`, width));
+    }
+    return lines;
+  }
+
+  const pods = state.filteredPods;
   const cursor = Math.max(0, Math.min(state.herdCursor, pods.length - 1));
   const win = computeWindow(pods.length, cursor, listCap);
 
@@ -156,7 +208,13 @@ export function renderConnectTab(
       ? theme.bold(theme.fg("success", "LIVE 直连 Rancher (严格只读 GET)"))
       : theme.bold(theme.fg("accent", "DEMO 内置模拟牧场"));
 
-  lines.push(alignRow(`  当前数据源: ${modeLabel}`, theme.fg("dim", state.dockEnabled ? "底部牧场条: 开" : "底部牧场条: 关"), width));
+  lines.push(
+    alignRow(
+      `  当前数据源: ${modeLabel}`,
+      theme.fg("dim", state.dockEnabled ? "底部牧场条: 开" : "底部牧场条: 关"),
+      width,
+    ),
+  );
   lines.push(
     fitLine(
       `  Server: ${theme.fg("text", state.serverUrl || "(未配置)")}   Token: ${theme.fg("muted", state.maskedToken || "(未设置)")}   TLS: ${theme.fg(state.tlsInsecure ? "warning" : "success", state.tlsInsecure ? "跳过校验" : "严格校验")}`,
@@ -174,7 +232,9 @@ export function renderConnectTab(
 
   const listCap = Math.max(3, bodyRows - 6);
   if (state.clusters.length === 0) {
-    lines.push(fitLine(`  ${theme.fg("dim", "暂无集群列表。按 u 配置 Server URL、t 配置 Token，或按 d 体验内置模拟牧场。")}`, width));
+    lines.push(
+      fitLine(`  ${theme.fg("dim", "暂无集群列表。按 u 配置 Server URL、t 配置 Token（支持直接粘贴），或按 d 体验模拟牧场。")}`, width),
+    );
     return lines;
   }
 
@@ -281,7 +341,6 @@ export function renderPodInspector(
     return lines;
   }
 
-  // Overview subview: containers + related events
   lines.push(fitLine(`  ${theme.bold("容器状态")} (${pod.readyContainers}/${pod.totalContainers} Ready)`, width));
   for (const c of pod.containers.slice(0, Math.max(2, Math.floor(contentRows / 2)))) {
     const icon = c.ready ? theme.fg("success", "●") : theme.fg("error", "●");

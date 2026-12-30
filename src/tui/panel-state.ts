@@ -2,7 +2,9 @@
  * State model for the `/rancher` Pixel Ranch interactive TUI panel.
  */
 
+import { NOTICE_TTL_MS } from "../constants.js";
 import { redactSecretText, sanitizeInline } from "../fs-atomic.js";
+import type { SceneMood } from "../pixel/palette.js";
 import { type PaddockSlot, buildPaddockSlots } from "../pixel/ranch-scene.js";
 import type {
   DataSourceMode,
@@ -12,9 +14,12 @@ import type {
   PodLogsResult,
   RancherClusterSummary,
   RanchSnapshot,
+  WorkloadSummary,
 } from "../types.js";
 
 export type PanelTab = "ranch" | "herd" | "events" | "connect";
+
+export type HerdSubView = "pods" | "workloads";
 
 export type PanelInputMode = "none" | "filter_herd" | "edit_url" | "edit_token";
 
@@ -43,9 +48,11 @@ export type InspectorState = PodInspectorState | NodeInspectorState;
 export interface NoticeMessage {
   readonly text: string;
   readonly tone: "info" | "success" | "warning" | "error";
+  readonly expiresAt?: number;
 }
 
 const TAB_ORDER: readonly PanelTab[] = ["ranch", "herd", "events", "connect"];
+const MOOD_ORDER: readonly SceneMood[] = ["day", "sunset", "night"];
 
 export class RanchPanelState {
   tab: PanelTab;
@@ -63,14 +70,18 @@ export class RanchPanelState {
   error?: string;
   notice: NoticeMessage | null = null;
 
-  // Pixel Ranch cursor & animation
+  // Pixel Ranch cursor, lighting mood & animation
   selectedSlotIndex = 0;
   selectedPodIndex = 0;
+  sceneMood: SceneMood = "day";
   animTick = 0;
   animPaused = false;
+  showHelp = false;
 
-  // Herd (Pods) tab
+  // Herd (Pods / Workloads) tab
+  herdSubView: HerdSubView = "pods";
   herdCursor = 0;
+  workloadCursor = 0;
   herdFilter = "";
   herdAlertsOnly = false;
   herdNamespace = "";
@@ -112,8 +123,27 @@ export class RanchPanelState {
     this.selectedClusterId = init.selectedClusterId ?? "";
   }
 
-  setNotice(text: string, tone: NoticeMessage["tone"] = "info"): void {
-    this.notice = { text, tone };
+  setNotice(text: string, tone: NoticeMessage["tone"] = "info", ttlMs = NOTICE_TTL_MS): void {
+    this.notice = {
+      text,
+      tone,
+      ...(ttlMs > 0 ? { expiresAt: Date.now() + ttlMs } : {}),
+    };
+  }
+
+  expireNoticeIfNeeded(nowMs = Date.now()): boolean {
+    if (this.notice?.expiresAt && nowMs >= this.notice.expiresAt) {
+      this.notice = null;
+      return true;
+    }
+    return false;
+  }
+
+  cycleSceneMood(): SceneMood {
+    const idx = MOOD_ORDER.indexOf(this.sceneMood);
+    const next = MOOD_ORDER[(idx + 1) % MOOD_ORDER.length]!;
+    this.sceneMood = next;
+    return next;
   }
 
   cycleTab(delta: 1 | -1): void {
@@ -121,11 +151,27 @@ export class RanchPanelState {
     const next = (idx + delta + TAB_ORDER.length) % TAB_ORDER.length;
     this.tab = TAB_ORDER[next]!;
     this.inspector = null;
+    this.showHelp = false;
   }
 
   switchTab(next: PanelTab): void {
     this.tab = next;
     this.inspector = null;
+    this.showHelp = false;
+  }
+
+  stepCluster(delta: -1 | 1): RancherClusterSummary | null {
+    if (this.clusters.length <= 1) return null;
+    const idx = Math.max(
+      0,
+      this.clusters.findIndex((c) => c.id === this.selectedClusterId),
+    );
+    const next = this.clusters[(idx + delta + this.clusters.length) % this.clusters.length]!;
+    this.selectedClusterId = next.id;
+    this.selectedSlotIndex = 0;
+    this.selectedPodIndex = 0;
+    this.inspector = null;
+    return next;
   }
 
   get paddockSlots(): PaddockSlot[] {
@@ -144,6 +190,52 @@ export class RanchPanelState {
     if (!slot || slot.pods.length === 0) return null;
     const idx = Math.max(0, Math.min(this.selectedPodIndex, slot.pods.length - 1));
     return slot.pods[idx] ?? null;
+  }
+
+  /** Jump straight to the next error/warning/pending animal across all paddocks. */
+  jumpToNextAlert(): { readonly index: number; readonly total: number; readonly pod: PodInfo } | null {
+    const slots = this.paddockSlots;
+    const targets: Array<{ readonly slotIdx: number; readonly podIdx: number; readonly pod: PodInfo }> = [];
+    for (let s = 0; s < slots.length; s += 1) {
+      const pods = slots[s]!.pods;
+      for (let p = 0; p < pods.length; p += 1) {
+        const pod = pods[p]!;
+        if (pod.health === "error" || pod.health === "warning" || pod.health === "pending") {
+          targets.push({ slotIdx: s, podIdx: p, pod });
+        }
+      }
+    }
+    if (targets.length === 0) return null;
+
+    const currentIdx = targets.findIndex(
+      (t) => t.slotIdx === this.selectedSlotIndex && t.podIdx === this.selectedPodIndex,
+    );
+    const nextIdx = (currentIdx + 1) % targets.length;
+    const chosen = targets[nextIdx]!;
+    this.selectedSlotIndex = chosen.slotIdx;
+    this.selectedPodIndex = chosen.podIdx;
+    this.tab = "ranch";
+    this.inspector = null;
+    this.showHelp = false;
+    return { index: nextIdx + 1, total: targets.length, pod: chosen.pod };
+  }
+
+  /** Extract a concise 1-line live root-cause clue for a troubled pod. */
+  getPodClue(pod: PodInfo): string | null {
+    if (pod.health === "healthy" || pod.health === "succeeded") return null;
+    const unready = pod.containers.filter((c) => !c.ready);
+    for (const c of unready) {
+      if (c.lastStateReason) return `前次终止: ${c.lastStateReason}${c.message ? ` · ${c.message}` : ""}`;
+      if (c.message) return c.message;
+    }
+    for (const c of pod.containers) {
+      if (c.lastStateReason) return `前次终止: ${c.lastStateReason}`;
+    }
+    const ev = this.snapshot?.events.find(
+      (e) => e.type === "Warning" && e.namespace === pod.namespace && e.involvedName === pod.name,
+    );
+    if (ev) return `${ev.reason}: ${ev.message}`;
+    return null;
   }
 
   /** Clamp every tab/inspector cursor and clear stale namespace filters after refresh or cluster switch. */
@@ -167,13 +259,15 @@ export class RanchPanelState {
     const podsLen = this.filteredPods.length;
     this.herdCursor = podsLen === 0 ? 0 : Math.max(0, Math.min(this.herdCursor, podsLen - 1));
 
+    const wlLen = this.filteredWorkloads.length;
+    this.workloadCursor = wlLen === 0 ? 0 : Math.max(0, Math.min(this.workloadCursor, wlLen - 1));
+
     const eventsLen = this.filteredEvents.length;
     this.eventsCursor = eventsLen === 0 ? 0 : Math.max(0, Math.min(this.eventsCursor, eventsLen - 1));
 
     const clustersLen = this.clusters.length;
     this.connectCursor = clustersLen === 0 ? 0 : Math.max(0, Math.min(this.connectCursor, clustersLen - 1));
 
-    // Re-bind live inspector data if still present in fresh snapshot.
     if (this.inspector && this.snapshot) {
       if (this.inspector.kind === "pod") {
         const target = this.inspector.pod;
@@ -233,6 +327,21 @@ export class RanchPanelState {
     });
   }
 
+  get filteredWorkloads(): WorkloadSummary[] {
+    const all = this.snapshot?.workloads ?? [];
+    const q = this.herdFilter.trim().toLowerCase();
+    return all.filter((w) => {
+      if (this.herdAlertsOnly && w.health === "healthy") return false;
+      if (this.herdNamespace && w.namespace !== this.herdNamespace) return false;
+      if (!q) return true;
+      return (
+        w.name.toLowerCase().includes(q) ||
+        w.namespace.toLowerCase().includes(q) ||
+        w.kind.toLowerCase().includes(q)
+      );
+    });
+  }
+
   get filteredEvents(): K8sEventInfo[] {
     const all = this.snapshot?.events ?? [];
     return this.eventsWarningsOnly ? all.filter((e) => e.type === "Warning") : [...all];
@@ -243,9 +352,11 @@ export class RanchPanelState {
     const idx = names.indexOf(this.herdNamespace);
     this.herdNamespace = names[(idx + 1) % names.length] ?? "";
     this.herdCursor = 0;
+    this.workloadCursor = 0;
   }
 
   openPodInspector(pod: PodInfo, initialView: "overview" | "logs" = "overview"): void {
+    this.showHelp = false;
     this.inspector = {
       kind: "pod",
       pod,
@@ -260,6 +371,7 @@ export class RanchPanelState {
   }
 
   openNodeInspector(node: NodeInfo, pods: readonly PodInfo[]): void {
+    this.showHelp = false;
     this.inspector = {
       kind: "node",
       node,
@@ -293,10 +405,17 @@ export class RanchPanelState {
         raw = `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况，重点关注异常 Pod、节点压力与 Warning 事件，并给出排查优先级。`;
       }
     } else if (this.tab === "herd") {
-      const pod = this.filteredPods[this.herdCursor];
-      raw = pod
-        ? `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 Pod ${pod.namespace}/${pod.name}（状态：${pod.statusReason}，重启 ${pod.restarts} 次）。请结合事件和日志分析根因。`
-        : `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况。`;
+      if (this.herdSubView === "workloads") {
+        const wl = this.filteredWorkloads[this.workloadCursor];
+        raw = wl
+          ? `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 ${wl.kind} ${wl.namespace}/${wl.name}（状态：${wl.health}，就绪 ${wl.ready}/${wl.desired}）。请检查其关联 Pod、事件和容器日志并分析根因。`
+          : `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的工作负载健康状态。`;
+      } else {
+        const pod = this.filteredPods[this.herdCursor];
+        raw = pod
+          ? `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 Pod ${pod.namespace}/${pod.name}（状态：${pod.statusReason}，重启 ${pod.restarts} 次）。请结合事件和日志分析根因。`
+          : `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况。`;
+      }
     } else if (this.tab === "events") {
       const ev = this.filteredEvents[this.eventsCursor];
       raw = ev

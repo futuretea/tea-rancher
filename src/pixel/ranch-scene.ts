@@ -1,23 +1,25 @@
 /**
- * Full Rancher Pixel Farm scene composer.
- *
- * Composes sky (sun / clouds / storm lightning), rolling hills, Rancher red barn,
- * spinning windmill, wooden-fenced Node paddocks (plus an Incubator paddock when
- * unscheduled Pending pods exist), and animated Kubernetes animal sprites with
- * windowed cursor selection and strictly canvas-bounded click hit-boxes.
+ * Full Rancher Pixel Farm scene composer with atmospheric micro-effects,
+ * day/sunset/night moods, living staggered herd micro-motion, paddock props
+ * (control-plane antenna, worker water trough, wooden gate), breathing golden
+ * selection spotlight, and strictly canvas-bounded click hit-boxes.
  */
 
-import type { PaddockLoadTier, PaddockSnapshot, PodInfo, RanchSnapshot, RanchWeather } from "../types.js";
+import type { PaddockLoadTier, PaddockSnapshot, PodInfo, RanchSnapshot } from "../types.js";
+import { drawPaddockParticles, drawSkyAndHorizon, drawSkyRain } from "./atmosphere.js";
 import { PixelCanvas, type Rgb, blendRgb } from "./canvas.js";
 import {
   FENCE_COLORS,
   GRASS_PALETTES,
   type GrassPalette,
   INCUBATOR_GRASS,
+  PARTICLE_COLORS,
   SPRITE_COLORS,
-  WEATHER_PALETTES,
+  type SceneMood,
+  resolveMoodWeatherPalette,
+  tintGrassForMood,
 } from "./palette.js";
-import { BARN_SPRITE, CURSOR_CHEVRON, WINDMILL_FRAMES, selectPodSprite } from "./sprites.js";
+import { CURSOR_CHEVRON, selectPodSprite } from "./sprites.js";
 
 export interface PaddockSlot {
   readonly id: string;
@@ -26,6 +28,7 @@ export interface PaddockSlot {
   readonly pods: readonly PodInfo[];
   readonly label: string;
   readonly rolesLabel: string;
+  readonly isControlPlane: boolean;
   readonly ready: boolean;
   readonly loadTier: PaddockLoadTier;
   readonly cpuPercent: number;
@@ -68,19 +71,23 @@ export interface RanchSceneRenderResult {
 const CONTROL_PLANE_ROLES = new Set(["control-plane", "controlplane", "master"]);
 
 export function buildPaddockSlots(snapshot: RanchSnapshot): PaddockSlot[] {
-  const slots: PaddockSlot[] = snapshot.paddocks.map((p) => ({
-    id: `node:${p.node.name}`,
-    isIncubator: false,
-    paddock: p,
-    pods: p.pods,
-    label: p.node.name,
-    rolesLabel: p.node.roles.some((r) => CONTROL_PLANE_ROLES.has(r.toLowerCase())) ? "CP" : "WK",
-    ready: p.node.ready,
-    loadTier: p.loadTier,
-    cpuPercent: p.cpuPercent,
-    memPercent: p.memPercent,
-    alertCount: p.alertCount,
-  }));
+  const slots: PaddockSlot[] = snapshot.paddocks.map((p) => {
+    const isCp = p.node.roles.some((r) => CONTROL_PLANE_ROLES.has(r.toLowerCase()));
+    return {
+      id: `node:${p.node.name}`,
+      isIncubator: false,
+      paddock: p,
+      pods: p.pods,
+      label: p.node.name,
+      rolesLabel: isCp ? "CP" : "WK",
+      isControlPlane: isCp,
+      ready: p.node.ready,
+      loadTier: p.loadTier,
+      cpuPercent: p.cpuPercent,
+      memPercent: p.memPercent,
+      alertCount: p.alertCount,
+    };
+  });
 
   if (snapshot.unscheduledPods.length > 0) {
     slots.push({
@@ -89,6 +96,7 @@ export function buildPaddockSlots(snapshot: RanchSnapshot): PaddockSlot[] {
       pods: snapshot.unscheduledPods,
       label: "孵化栏 (Pending)",
       rolesLabel: "PEND",
+      isControlPlane: false,
       ready: true,
       loadTier: "calm",
       cpuPercent: 0,
@@ -116,80 +124,6 @@ export function computeSlotsPerPage(widthCols: number): number {
   return 1;
 }
 
-function drawSkyAndHorizon(
-  canvas: PixelCanvas,
-  skyHeightPx: number,
-  weather: RanchWeather,
-  animTick: number,
-): void {
-  const pal = WEATHER_PALETTES[weather];
-  for (let y = 0; y < skyHeightPx; y += 1) {
-    const t = skyHeightPx > 1 ? y / (skyHeightPx - 1) : 0;
-    const rowColor = blendRgb(pal.skyTop, pal.skyBottom, t);
-    canvas.drawHLine(0, y, canvas.width, rowColor);
-  }
-
-  for (let x = 0; x < canvas.width; x += 1) {
-    const farH = 1 + Math.round((Math.sin(x * 0.08) + 1) * 1.1);
-    const nearH = 1 + Math.round((Math.cos(x * 0.11 + 1.4) + 1) * 0.7);
-    for (let dy = 0; dy < farH; dy += 1) {
-      canvas.set(x, skyHeightPx - 1 - dy, pal.hillFar);
-    }
-    for (let dy = 0; dy < nearH; dy += 1) {
-      canvas.set(x, skyHeightPx - 1 - dy, pal.hillNear);
-    }
-  }
-
-  if (weather === "sunny") {
-    const sx = 4;
-    const sy = 1;
-    canvas.fillRect(sx + 1, sy + 1, 3, 2, pal.sunCore);
-    canvas.set(sx + 2, sy, pal.sunGlow);
-    canvas.set(sx + 2, sy + 3, pal.sunGlow);
-    canvas.set(sx, sy + 1, pal.sunGlow);
-    canvas.set(sx + 4, sy + 2, pal.sunGlow);
-    if (animTick % 2 === 0) {
-      canvas.set(sx, sy, pal.sunGlow);
-      canvas.set(sx + 4, sy, pal.sunGlow);
-    }
-  } else {
-    drawCloud(canvas, 3, 1, pal.cloudLight, pal.cloudShade);
-    if (weather === "storm" && animTick % 3 === 0 && skyHeightPx >= 8) {
-      canvas.set(8, 4, pal.lightning);
-      canvas.set(7, 5, pal.lightning);
-      canvas.set(8, 6, pal.lightning);
-      canvas.set(7, 7, pal.lightning);
-    }
-  }
-
-  if (canvas.width >= 44) {
-    const drift1 = (16 + animTick * 2) % Math.max(20, canvas.width - 28);
-    drawCloud(canvas, drift1, 1, pal.cloudLight, pal.cloudShade);
-  }
-  if (canvas.width >= 76) {
-    const drift2 = (Math.floor(canvas.width * 0.48) + animTick) % Math.max(24, canvas.width - 24);
-    drawCloud(canvas, drift2, 2, pal.cloudLight, pal.cloudShade);
-  }
-
-  if (canvas.width >= 56 && skyHeightPx >= 10) {
-    const barnX = canvas.width - 26;
-    const barnY = skyHeightPx - BARN_SPRITE.length;
-    canvas.blitSprite(barnX, barnY, BARN_SPRITE, SPRITE_COLORS);
-
-    const millX = canvas.width - 11;
-    const millY = skyHeightPx - WINDMILL_FRAMES[0]!.length;
-    const millFrame = WINDMILL_FRAMES[Math.abs(animTick) % 2]!;
-    canvas.blitSprite(millX, millY, millFrame, SPRITE_COLORS);
-  }
-}
-
-function drawCloud(canvas: PixelCanvas, x: number, y: number, light: Rgb, shade: Rgb): void {
-  canvas.drawHLine(x + 2, y, 5, light);
-  canvas.drawHLine(x + 1, y + 1, 8, light);
-  canvas.drawHLine(x, y + 2, 10, shade);
-  canvas.drawHLine(x + 1, y + 2, 7, light);
-}
-
 function drawPaddockGround(
   canvas: PixelCanvas,
   x: number,
@@ -198,17 +132,59 @@ function drawPaddockGround(
   h: number,
   pal: GrassPalette,
   seed: number,
+  animTick: number,
 ): void {
   canvas.fillRect(x, y, w, h, pal.base);
+  const shimmerPhase = Math.floor(animTick / 3);
   for (let py = y + 1; py < y + h - 1; py += 1) {
     for (let px = x + 1; px < x + w - 1; px += 1) {
       const n = ((px * 73856093) ^ (py * 19349663) ^ seed) >>> 0;
       const mod = n % 37;
       if (mod === 0 || mod === 1) canvas.set(px, py, pal.tuft);
       else if (mod === 2) canvas.set(px, py, pal.bright);
-      else if (mod === 3 && py > y + 2) canvas.set(px, py, pal.accentA);
-      else if (mod === 4 && py > y + 2) canvas.set(px, py, pal.accentB);
+      else if (mod === 3 && py > y + 2) {
+        canvas.set(px, py, (n + shimmerPhase) % 5 === 0 ? pal.bright : pal.accentA);
+      } else if (mod === 4 && py > y + 2) {
+        canvas.set(px, py, pal.accentB);
+      }
     }
+  }
+}
+
+/** Draw subtle role-specific prop inside paddock corner (CP beacon antenna or worker water trough). */
+function drawPaddockProps(
+  canvas: PixelCanvas,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  slot: PaddockSlot,
+  animTick: number,
+): void {
+  if (w < 20 || h < 8 || slot.isIncubator) return;
+
+  if (slot.isControlPlane) {
+    // Tiny control-plane radio antenna in top-right interior corner
+    const ax = x + w - 3;
+    const ay = y + 1;
+    canvas.set(ax, ay + 1, PARTICLE_COLORS.antennaMetal);
+    canvas.set(ax, ay + 2, PARTICLE_COLORS.antennaMetal);
+    const led = !slot.ready
+      ? PARTICLE_COLORS.beaconRed
+      : animTick % 3 === 0
+        ? PARTICLE_COLORS.antennaLed
+        : PARTICLE_COLORS.antennaMetal;
+    canvas.set(ax, ay, led);
+  } else if (slot.ready) {
+    // Cozy wooden water trough with gentle rippling water in bottom-right corner
+    const tx = x + w - 6;
+    const ty = y + h - 3;
+    canvas.drawHLine(tx, ty + 1, 4, PARTICLE_COLORS.troughWood);
+    const ripple = animTick % 2 === 0;
+    canvas.set(tx, ty, PARTICLE_COLORS.troughWood);
+    canvas.set(tx + 1, ty, ripple ? PARTICLE_COLORS.waterB : PARTICLE_COLORS.waterA);
+    canvas.set(tx + 2, ty, ripple ? PARTICLE_COLORS.waterA : PARTICLE_COLORS.waterB);
+    canvas.set(tx + 3, ty, PARTICLE_COLORS.troughWood);
   }
 }
 
@@ -220,6 +196,7 @@ function drawWoodenFence(
   h: number,
   rail: Rgb,
   post: Rgb,
+  isSelected: boolean,
 ): void {
   canvas.drawRectBorder(x, y, w, h, rail);
   for (let px = x; px < x + w; px += 4) {
@@ -230,10 +207,31 @@ function drawWoodenFence(
     canvas.set(x, py, post);
     canvas.set(x + w - 1, py, post);
   }
+  // Wooden paddock gate centered along bottom rail
+  if (w >= 16) {
+    const gateW = 4;
+    const gx = x + Math.floor((w - gateW) / 2);
+    const gateColor = isSelected ? FENCE_COLORS.selectedBright : FENCE_COLORS.gate;
+    canvas.drawHLine(gx, y + h - 1, gateW, gateColor);
+    canvas.set(gx - 1, y + h - 1, post);
+    canvas.set(gx + gateW, y + h - 1, post);
+  }
   canvas.set(x, y, post);
   canvas.set(x + w - 1, y, post);
   canvas.set(x, y + h - 1, post);
   canvas.set(x + w - 1, y + h - 1, post);
+}
+
+/** Staggered deterministic micro-wander (`0` or `1` px) so animals feel alive without colliding. */
+function computeIdleWanderX(pod: PodInfo, seed: number, animTick: number): number {
+  if (pod.health === "succeeded" || pod.health === "terminating") return 0;
+  if (pod.health === "pending") {
+    // Gentle hatching egg wobble every 4th tick
+    return (animTick + seed) % 6 === 0 ? 1 : 0;
+  }
+  if (pod.health === "error") return 0;
+  const cycle = Math.floor((animTick + (seed % 11)) / 3) % 6;
+  return cycle === 2 || cycle === 3 ? 1 : 0;
 }
 
 export function renderRanchScene(
@@ -242,20 +240,37 @@ export function renderRanchScene(
     readonly widthCols: number;
     readonly canvasRows: number;
     readonly animTick: number;
+    readonly mood?: SceneMood;
     readonly selectedSlotIndex: number;
     readonly selectedPodIndex: number;
   },
 ): RanchSceneRenderResult {
   const widthCols = Math.max(24, Math.floor(opts.widthCols));
   const canvasRows = Math.max(6, Math.min(18, Math.floor(opts.canvasRows)));
+  const mood: SceneMood = opts.mood ?? "day";
   const totalPxH = canvasRows * 2;
   const skyHeightPx = canvasRows >= 12 ? 10 : canvasRows >= 9 ? 8 : 4;
   const pastureY = skyHeightPx;
   const pastureH = Math.max(8, totalPxH - pastureY);
 
-  const canvas = new PixelCanvas(widthCols, canvasRows, WEATHER_PALETTES[snapshot.stats.weather].soilEdge);
-  drawSkyAndHorizon(canvas, skyHeightPx, snapshot.stats.weather, opts.animTick);
-  canvas.fillRect(0, pastureY, widthCols, pastureH, WEATHER_PALETTES[snapshot.stats.weather].soilEdge);
+  const weatherPal = resolveMoodWeatherPalette(snapshot.stats.weather, mood);
+  const canvas = new PixelCanvas(widthCols, canvasRows, weatherPal.soilEdge);
+
+  drawSkyAndHorizon({
+    canvas,
+    skyHeightPx,
+    weather: snapshot.stats.weather,
+    mood,
+    pal: weatherPal,
+    animTick: opts.animTick,
+    cpuPercent: snapshot.stats.cpuPercent,
+  });
+
+  if (snapshot.stats.weather === "storm") {
+    drawSkyRain(canvas, skyHeightPx, weatherPal, opts.animTick);
+  }
+
+  canvas.fillRect(0, pastureY, widthCols, pastureH, weatherPal.soilEdge);
 
   const slots = buildPaddockSlots(snapshot);
   const slotsPerPage = computeSlotsPerPage(widthCols);
@@ -283,11 +298,13 @@ export function renderRanchScene(
       const paddockY = pastureY;
       const paddockH = Math.max(8, pastureH);
       const isSelectedPaddock = globalSlotIdx === clampedSlot;
+      const seed = hashSeed(slot.id);
 
-      const grassPal = slot.isIncubator ? INCUBATOR_GRASS : GRASS_PALETTES[slot.loadTier];
-      drawPaddockGround(canvas, cursorX, paddockY, paddockW, paddockH, grassPal, hashSeed(slot.id));
+      const rawGrass = slot.isIncubator ? INCUBATOR_GRASS : GRASS_PALETTES[slot.loadTier];
+      const grassPal = tintGrassForMood(rawGrass, mood);
+      drawPaddockGround(canvas, cursorX, paddockY, paddockW, paddockH, grassPal, seed, opts.animTick);
+      drawPaddockProps(canvas, cursorX, paddockY, paddockW, paddockH, slot, opts.animTick);
 
-      // Interior coordinates strictly inside the wooden fence border.
       const innerX = cursorX + 2;
       const innerY = paddockY + 1;
       const innerW = Math.max(0, paddockW - 4);
@@ -299,7 +316,6 @@ export function renderRanchScene(
       const rows = Math.max(1, Math.floor(innerH / cellH));
       const maxAnimals = cols * rows;
 
-      // Window pods around selectedPodIndex so navigating large herds keeps the cursor visible.
       const clampedPodIdx =
         slot.pods.length > 0 ? Math.max(0, Math.min(opts.selectedPodIndex, slot.pods.length - 1)) : 0;
       const podWindowStart =
@@ -311,21 +327,30 @@ export function renderRanchScene(
       for (let localIdx = 0; localIdx < visiblePods.length; localIdx += 1) {
         const globalPodIdx = podWindowStart + localIdx;
         const pod = visiblePods[localIdx]!;
+        const podSeed = hashSeed(`${pod.namespace}/${pod.name}`);
         const gx = localIdx % cols;
         const gy = Math.floor(localIdx / cols);
-        const sprite = selectPodSprite(pod.animalKind, pod.health, opts.animTick + globalPodIdx);
+        const staggeredFrame = Math.floor((opts.animTick + (podSeed % 7)) / 2);
+        const sprite = selectPodSprite(pod.animalKind, pod.health, staggeredFrame);
         const spriteW = sprite[0]?.length ?? 7;
         const spriteH = sprite.length;
+
         const maxDrawX = Math.max(innerX, cursorX + paddockW - 2 - spriteW);
         const maxDrawY = Math.max(innerY, paddockY + paddockH - 2 - spriteH);
-        const drawX = Math.min(maxDrawX, innerX + gx * cellW + Math.max(0, Math.floor((cellW - spriteW) / 2)));
+        const wanderX = computeIdleWanderX(pod, podSeed, opts.animTick);
+        const baseCellX = innerX + gx * cellW + Math.max(0, Math.floor((cellW - spriteW) / 2));
+        const drawX = Math.max(innerX, Math.min(maxDrawX, baseCellX + wanderX));
         const rawY = innerY + gy * cellH + Math.max(0, cellH - spriteH - 1);
         const drawY = Math.max(innerY, Math.min(maxDrawY, rawY));
 
         const isSelectedPod = isSelectedPaddock && globalPodIdx === clampedPodIdx;
         if (isSelectedPod) {
+          // Smooth breathing golden spotlight underneath selected animal
+          const breathe = (Math.sin(opts.animTick * 0.9) + 1) / 2;
+          const glowColor = blendRgb(FENCE_COLORS.selected, FENCE_COLORS.selectedBright, breathe);
           const underlineY = Math.min(paddockY + paddockH - 2, drawY + spriteH);
-          canvas.drawHLine(drawX, underlineY, spriteW, FENCE_COLORS.selected);
+          canvas.drawHLine(drawX, underlineY, spriteW, glowColor);
+
           const bounce = opts.animTick % 2;
           const chevX = drawX + Math.max(0, Math.floor((spriteW - 5) / 2));
           const chevY = Math.max(paddockY + 1, drawY - 3 - bounce);
@@ -336,24 +361,48 @@ export function renderRanchScene(
 
         canvas.blitSprite(drawX, drawY, sprite, SPRITE_COLORS);
 
+        // Rising animated smoke puff above crashing/error pods
+        if (pod.health === "error" && drawY > paddockY + 1) {
+          const puffPhase = (opts.animTick + podSeed) % 3;
+          const smokeX = Math.min(cursorX + paddockW - 2, drawX + 2 + puffPhase);
+          const smokeY = Math.max(paddockY + 1, drawY - 1 - (puffPhase % 2));
+          canvas.set(smokeX, smokeY, puffPhase === 0 ? PARTICLE_COLORS.crashEmber : PARTICLE_COLORS.crashSmoke);
+        }
+
         const hitYStart = Math.max(0, Math.min(canvasRows - 1, Math.floor(drawY / 2)));
         const hitYEnd = Math.max(hitYStart, Math.min(canvasRows - 1, Math.floor((drawY + spriteH - 1) / 2)));
         animalHits.push({
           slotIndex: globalSlotIdx,
           podIndex: globalPodIdx,
           pod,
-          xStart: drawX,
-          xEnd: Math.min(widthCols - 1, drawX + spriteW - 1),
+          xStart: Math.max(0, baseCellX),
+          xEnd: Math.min(widthCols - 1, baseCellX + spriteW),
           yRowStart: hitYStart,
           yRowEnd: hitYEnd,
         });
       }
 
-      // Draw fence last so sprites/highlights never overwrite fence borders.
+      // Ambient weather/mood micro-particles (butterflies, fireflies, storm rain, hot embers)
+      drawPaddockParticles({
+        canvas,
+        x: cursorX,
+        y: paddockY,
+        w: paddockW,
+        h: paddockH,
+        weather: snapshot.stats.weather,
+        mood,
+        pal: weatherPal,
+        loadTier: slot.loadTier,
+        animTick: opts.animTick,
+        seed,
+      });
+
+      // Draw fence last so sprites & particles never break fence rails
       let rail = FENCE_COLORS.wood;
       let post = FENCE_COLORS.woodPost;
       if (isSelectedPaddock) {
-        rail = FENCE_COLORS.selected;
+        const pulse = (Math.sin(opts.animTick * 0.7) + 1) / 2;
+        rail = blendRgb(FENCE_COLORS.selected, FENCE_COLORS.selectedBright, pulse * 0.45);
         post = FENCE_COLORS.selectedPost;
       } else if (slot.isIncubator) {
         rail = FENCE_COLORS.incubator;
@@ -365,7 +414,7 @@ export function renderRanchScene(
         rail = FENCE_COLORS.alert;
         post = FENCE_COLORS.alertPost;
       }
-      drawWoodenFence(canvas, cursorX, paddockY, paddockW, paddockH, rail, post);
+      drawWoodenFence(canvas, cursorX, paddockY, paddockW, paddockH, rail, post, isSelectedPaddock);
 
       paddockMetas.push({
         slotIndex: globalSlotIdx,

@@ -46,7 +46,8 @@ export const DOCK_WIDGET_KEY = "tea-rancher-dock";
 export const REQUEST_TIMEOUT_MS = 15_000;
 export const SNAPSHOT_CACHE_TTL_MS = 15_000;
 export const POLL_INTERVAL_MS = 20_000;
-export const ANIMATION_TICK_MS = 650;
+export const ANIMATION_TICK_MS = 360;
+export const NOTICE_TTL_MS = 4_200;
 
 export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 export const MAX_LOG_BYTES = 256 * 1024;

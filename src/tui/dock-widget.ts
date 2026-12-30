@@ -1,15 +1,21 @@
 /**
  * Below-editor live mini-ranch dock strip (quiet when inactive).
- * Displays cluster weather, paddock/herd counts, top alert pod, and CPU/MEM.
- * Left-clicking opens the `/rancher` Pixel Ranch panel immediately.
+ * Displays cluster weather, paddock/herd counts, cleanly clipped top alert pod,
+ * and CPU/MEM metrics. Left-clicking opens `/rancher` immediately.
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { type TuiMouseEvent, type TuiMouseEventResult, visibleWidth } from "@earendil-works/pi-tui";
 import { DOCK_WIDGET_KEY, STATUS_KEY } from "../constants.js";
 import { sanitizeInline } from "../fs-atomic.js";
 import type { DockSnapshotState } from "../ranch-poller.js";
 import { type TuiThemeLike, alignRow, isInteractiveTuiMode, normalizeTheme } from "./ui-kit.js";
+
+function clipShort(text: string, maxChars: number): string {
+  const clean = sanitizeInline(text);
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
+}
 
 export function renderRanchDockLines(
   dockState: DockSnapshotState,
@@ -22,7 +28,7 @@ export function renderRanchDockLines(
 
   if (!snap) {
     const msg = dockState.lastError
-      ? theme.fg("error", `连接异常: ${sanitizeInline(dockState.lastError).slice(0, 48)}`)
+      ? theme.fg("error", `连接异常: ${clipShort(dockState.lastError, 44)}`)
       : theme.fg("muted", "同步牧场中…");
     return [
       alignRow(
@@ -40,19 +46,38 @@ export function renderRanchDockLines(
   const alertCount = s.errorPods + s.warningPods;
   const topAlertPod = snap.allPods.find((p) => p.health === "error" || p.health === "warning");
 
-  const alertPart =
-    alertCount > 0 && topAlertPod
-      ? ` · ${theme.bold(theme.fg("error", `${alertCount} 告警`))} ${theme.fg("warning", `(${sanitizeInline(topAlertPod.name).slice(0, 24)} ${sanitizeInline(topAlertPod.statusReason)})`)}`
-      : s.pendingPods > 0
-        ? ` · ${theme.fg("warning", `${s.pendingPods} Pending`)}`
-        : ` · ${theme.fg("success", "全群健康")}`;
-
-  const left = `  ${theme.bold(theme.fg(weatherColor, `🐄 ${sanitizeInline(snap.cluster.name)}`))} ${modeTag}  ${theme.fg(weatherColor, weatherIcon)} ${s.readyNodes}/${s.totalNodes} 牧区 · ${s.healthyPods}/${s.totalPods} 牛群${alertPart}`;
   const right =
     width >= 96
-      ? `${theme.fg("muted", `C:${s.cpuPercent}% M:${s.memPercent}%`)}  ${theme.fg("dim", "/rancher · 点击")}`
+      ? `${theme.fg("muted", `C:${s.cpuPercent}% M:${s.memPercent}%`)} ${theme.fg("dim", "· /rancher")}`
       : theme.fg("dim", "/rancher");
 
+  const baseLeft = `  ${theme.bold(theme.fg(weatherColor, `🐄 ${clipShort(snap.cluster.name, 20)}`))} ${modeTag} ${theme.fg(weatherColor, weatherIcon)} ${s.readyNodes}/${s.totalNodes}牧区 · ${s.healthyPods}/${s.totalPods}牛群`;
+
+  let alertPart: string;
+  if (alertCount > 0 && topAlertPod) {
+    const alertHead = ` · ${theme.bold(theme.fg("error", `${alertCount} 告警`))}`;
+    const maxLeftW = Math.max(0, width - visibleWidth(right) - 2);
+    const remaining = maxLeftW - visibleWidth(baseLeft) - visibleWidth(alertHead);
+    let detail = "";
+    if (remaining >= 14) {
+      // Reserve 3 cols for " ()"
+      const innerBudget = remaining - 3;
+      const reason = clipShort(topAlertPod.statusReason, Math.min(16, Math.max(8, Math.floor(innerBudget * 0.42))));
+      const podBudget = innerBudget - reason.length - 3; // " · "
+      const innerText =
+        podBudget >= 6
+          ? `${clipShort(topAlertPod.name, podBudget)} · ${reason}`
+          : clipShort(topAlertPod.name, innerBudget);
+      detail = ` ${theme.fg("warning", `(${innerText})`)}`;
+    }
+    alertPart = `${alertHead}${detail}`;
+  } else if (s.pendingPods > 0) {
+    alertPart = ` · ${theme.fg("warning", `${s.pendingPods} Pending`)}`;
+  } else {
+    alertPart = ` · ${theme.fg("success", "全群健康")}`;
+  }
+
+  const left = `${baseLeft}${alertPart}`;
   return [alignRow(left, right, width)];
 }
 

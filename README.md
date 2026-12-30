@@ -41,7 +41,7 @@ tea install npm:@futuretea/tea-rancher
 ## Quick Start
 
 1. Launch `tea` and run `/rancher` — immediately explore the built-in **3-cluster Demo Ranch** (`prod-meadow`, `sunny-pasture`, `edge-outpost`).
-2. Navigate paddocks with `←/→`, select animals with `↑/↓` (or click directly with your mouse), press `Enter` to inspect container status/events/logs (`l` for logs, `p` for `--previous`), and press `a` to hand off any alert to Tea Agent for root-cause diagnosis.
+2. Navigate paddocks with `←/→`, select animals with `↑/↓` (or click directly with your mouse), jump straight to the next alert with `!`, press `Enter` for container status/events (`g` jumps straight to logs, `p` for `--previous`), press `v` to cycle **☀ Day / 🌇 Sunset / 🌙 Firefly Night** lighting, `1`–`4` to switch tabs (`w` toggles Pods/Workloads in Herd), `?` for the ranch legend, and `a` to hand off any alert to Tea Agent for root-cause diagnosis.
 3. Connect to your real Rancher server anytime:
 
 ```bash

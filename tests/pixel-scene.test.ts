@@ -79,8 +79,24 @@ describe("UTF-8 half-block pixel canvas & ranch scene", () => {
     });
     expect(prodScene.paddockMetas.some((m) => m.slot.isIncubator)).toBe(true);
 
-    // Staging demo cluster is sunny
+    // Staging demo cluster is sunny and renders cleanly across all 3 lighting moods
     const stg = await service.getSnapshot("demo-staging");
     expect(stg.stats.weather).toBe("sunny");
+    for (const mood of ["day", "sunset", "night"] as const) {
+      for (let tick = 0; tick < 8; tick += 1) {
+        const res = renderRanchScene(stg, {
+          widthCols: 100,
+          canvasRows: 12,
+          animTick: tick,
+          mood,
+          selectedSlotIndex: 0,
+          selectedPodIndex: 0,
+        });
+        expect(res.lines).toHaveLength(12);
+        for (const line of res.lines) {
+          expect(visibleWidth(line)).toBe(100);
+        }
+      }
+    }
   });
 });

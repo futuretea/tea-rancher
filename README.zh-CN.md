@@ -36,9 +36,11 @@ tea install .
 
 进入 `tea` 后输入 `/rancher` 即可直接巡游内置的 3 集群 Demo 牧场（`prod-meadow`、`sunny-pasture`、`edge-outpost`）：
 
-- `← / →` 切换牧区，`↑ / ↓` 或鼠标左键点选具体牛羊
-- `Enter` 下钻查看容器状态、事件与日志（`l` 切日志、`p` 看崩溃前 `--previous` 日志）
-- `a` 一键把当前选中的异常 Pod/节点/事件交给 Tea Agent 自动做只读根因诊断
+- `← / →` 切换牧区，`↑ / ↓` 或鼠标左键点选具体牛羊，`!` 一键瞬移定位下一处告警
+- `Enter` 下钻查看容器状态与事件，`g` 直达容器日志（`p` 看崩溃前 `--previous` 日志）
+- `v` 切换 **☀ 晴昼 / 🌇 晚霞 / 🌙 萤火夜空** 光影微特效（晴天蝴蝶、夜间萤火虫、雷雨斜雨与闪电），`?` 展开完整牧场图鉴
+- `1`–`4` 快速切标签，`w` 在「牧群」页切换 Pods / Workloads，`[ / ]` 或点击顶栏切换集群
+- `a` 一键把当前选中的异常 Pod/节点/工作负载/事件交给 Tea Agent 自动做只读根因诊断
 - `/rancher connect https://rancher.example.com <token> [--insecure]` 接入真实 Rancher
 - `/rancher dock on` 在输入框下方挂载单行迷你牧场实时状态条（左键点击随时巡场）
 

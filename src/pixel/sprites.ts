@@ -1,14 +1,7 @@
 /**
- * Hand-crafted pixel-art sprites for the Rancher pixel farm.
- *
- * Legend:
- * - Cows       -> Deployment / ReplicaSet pods
- * - Bulls      -> StatefulSet pods
- * - Sheepdogs  -> DaemonSet pods
- * - Sheep      -> Job / CronJob / Standalone pods
- * - Hay bales  -> Succeeded / Completed pods
- * - Eggs       -> Pending / ContainerCreating pods
- * - Sick cows  -> CrashLoopBackOff / OOMKilled / Error / Failed pods
+ * Hand-crafted pixel-art sprites for the Rancher pixel farm:
+ * living herd sprites (with multi-frame idle/alert animations),
+ * day & lit-night Red Barn, smooth 4-frame Windmill, and cursor chevron.
  */
 
 import type { PodAnimalKind, PodHealthStatus } from "../types.js";
@@ -29,6 +22,14 @@ export const COW_FRAMES: readonly (readonly string[])[] = [
     "PWWSSWW.",
     ".WSWWWSW",
     ".F...F..",
+  ],
+  [
+    ".H..H...",
+    "WWWWWW.W",
+    "WSWWWSW.",
+    "PWWWWWW.",
+    ".WWSSWW.",
+    ".F..F...",
   ],
 ];
 
@@ -197,6 +198,14 @@ export const EGG_FRAMES: readonly (readonly string[])[] = [
     ".Eeee.",
     "..ee..",
   ],
+  [
+    "..Z...",
+    ".EE...",
+    ".EEEe.",
+    ".EEee.",
+    ".Eee..",
+    "..eeQ.",
+  ],
 ];
 
 export const HAY_SPRITE: readonly string[] = [
@@ -215,7 +224,7 @@ export const TERMINATING_SPRITE: readonly string[] = [
   ".m..m..",
 ];
 
-export const BARN_SPRITE: readonly string[] = [
+export const BARN_SPRITE_DAY: readonly string[] = [
   ".....uuuu.....",
   "...uuUUUUuu...",
   "..uUUUUUUUUu..",
@@ -227,6 +236,19 @@ export const BARN_SPRITE: readonly string[] = [
   ".uuuuJJJJuuuu.",
 ];
 
+export const BARN_SPRITE_NIGHT: readonly string[] = [
+  ".....uuuu.....",
+  "...uuUUUUuu...",
+  "..uUUUUUUUUu..",
+  ".uUggUUUUggUu.",
+  ".UUggUUUUggUU.",
+  ".UUUUIIIIUUUU.",
+  ".UUUUgIIgUUUU.",
+  ".UUUUgIIgUUUU.",
+  ".uuuuJJJJuuuu.",
+];
+
+/** Smooth 4-phase windmill sail rotation (`+`, `/`, `×`, `\`). */
 export const WINDMILL_FRAMES: readonly (readonly string[])[] = [
   [
     "....I....",
@@ -240,11 +262,33 @@ export const WINDMILL_FRAMES: readonly (readonly string[])[] = [
     "..abbba..",
   ],
   [
+    ".....I...",
+    "....I....",
+    "..IIIII..",
+    "...I.I...",
+    "..Ia.a...",
+    "...aba...",
+    "..aabaa..",
+    "..aJJaa..",
+    "..abbba..",
+  ],
+  [
     ".I.....I.",
     "..I...I..",
     "...III...",
     "..I.a.I..",
     ".I.aba.I.",
+    "...aba...",
+    "..aabaa..",
+    "..aJJaa..",
+    "..abbba..",
+  ],
+  [
+    "...I.....",
+    "....I....",
+    "..IIIII..",
+    "...I.I...",
+    "...a.aI..",
     "...aba...",
     "..aabaa..",
     "..aJJaa..",
@@ -263,24 +307,24 @@ export function selectPodSprite(
   health: PodHealthStatus,
   animFrame: number,
 ): readonly string[] {
-  const f = Math.abs(animFrame) % 2;
-  if (health === "pending") return EGG_FRAMES[f]!;
+  const f2 = Math.abs(animFrame) % 2;
+  if (health === "pending") return EGG_FRAMES[Math.abs(animFrame) % EGG_FRAMES.length]!;
   if (health === "succeeded") return HAY_SPRITE;
   if (health === "terminating") return TERMINATING_SPRITE;
 
   if (health === "error") {
-    if (animalKind === "bull") return BULL_SICK_FRAMES[f]!;
-    if (animalKind === "dog") return DOG_SICK_FRAMES[f]!;
-    if (animalKind === "sheep") return SHEEP_SICK_FRAMES[f]!;
-    return COW_SICK_FRAMES[f]!;
+    if (animalKind === "bull") return BULL_SICK_FRAMES[f2]!;
+    if (animalKind === "dog") return DOG_SICK_FRAMES[f2]!;
+    if (animalKind === "sheep") return SHEEP_SICK_FRAMES[f2]!;
+    return COW_SICK_FRAMES[f2]!;
   }
 
   if (health === "warning" && animalKind === "cow") {
-    return COW_WARNING_FRAMES[f]!;
+    return COW_WARNING_FRAMES[f2]!;
   }
 
-  if (animalKind === "bull") return BULL_FRAMES[f]!;
-  if (animalKind === "dog") return DOG_FRAMES[f]!;
-  if (animalKind === "sheep") return SHEEP_FRAMES[f]!;
-  return COW_FRAMES[f]!;
+  if (animalKind === "bull") return BULL_FRAMES[f2]!;
+  if (animalKind === "dog") return DOG_FRAMES[f2]!;
+  if (animalKind === "sheep") return SHEEP_FRAMES[f2]!;
+  return COW_FRAMES[Math.abs(animFrame) % COW_FRAMES.length]!;
 }

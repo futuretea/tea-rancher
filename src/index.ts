@@ -28,6 +28,7 @@ export * from "./formatters.js";
 export * from "./fs-atomic.js";
 export * from "./k8s-quantities.js";
 export * from "./mock-ranch.js";
+export * from "./pixel/atmosphere.js";
 export * from "./pixel/canvas.js";
 export * from "./pixel/palette.js";
 export * from "./pixel/ranch-scene.js";

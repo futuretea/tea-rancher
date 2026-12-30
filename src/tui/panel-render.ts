@@ -2,13 +2,14 @@
  * Top-level `/rancher` Pixel Ranch TUI panel renderer.
  *
  * Strictly width-bounded across 40–160+ columns and dynamically scaled to
- * terminal row height. Emits mouse hit-boxes for tabs, paddocks, individual
- * pixel animals, and list rows.
+ * terminal row height (including short 16–20 row panes). Emits mouse hit-boxes
+ * for tabs, cluster/mood pills, paddocks, individual pixel animals, and rows.
  */
 
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { sanitizeInline } from "../fs-atomic.js";
 import { formatCpuMillis, formatMemoryBytes } from "../k8s-quantities.js";
+import type { SceneMood } from "../pixel/palette.js";
 import {
   type AnimalHitBox,
   type RenderedPaddockMeta,
@@ -22,6 +23,7 @@ import {
   healthColor,
   renderConnectTab,
   renderEventsTab,
+  renderHelpView,
   renderHerdTab,
   renderNodeInspector,
   renderPodInspector,
@@ -42,8 +44,11 @@ import {
   renderRule,
 } from "./ui-kit.js";
 
+export type PanelActionHitKind = "cluster_prev" | "cluster_next" | "cycle_mood" | "toggle_help";
+
 export interface PanelHitMap {
   readonly tabHits: readonly MouseHitBox<PanelTab>[];
+  readonly actionHits: readonly MouseHitBox<PanelActionHitKind>[];
   readonly rowMap: ReadonlyMap<number, number>;
   readonly canvasOffsetY: number;
   readonly paddockMetas: readonly RenderedPaddockMeta[];
@@ -56,37 +61,93 @@ function weatherBadge(weather: RanchWeather, theme: NormalizedTheme): string {
   return theme.bold(theme.fg("error", "⛈ 雷雨告警"));
 }
 
+function moodBadge(mood: SceneMood): string {
+  if (mood === "sunset") return "🌇 晚霞";
+  if (mood === "night") return "🌙 星夜";
+  return "☀ 晴昼";
+}
+
 function renderTabsRow(
-  activeTab: PanelTab,
   state: RanchPanelState,
   width: number,
   y: number,
   theme: NormalizedTheme,
-): { readonly line: string; readonly hits: MouseHitBox<PanelTab>[] } {
+): {
+  readonly line: string;
+  readonly tabHits: MouseHitBox<PanelTab>[];
+  readonly actionHits: MouseHitBox<PanelActionHitKind>[];
+} {
   const warnCount = state.snapshot?.stats.warningEvents ?? 0;
   const alertPods = (state.snapshot?.stats.errorPods ?? 0) + (state.snapshot?.stats.warningPods ?? 0);
-  const tabs: readonly { readonly id: PanelTab; readonly label: string }[] = [
-    { id: "ranch", label: "牧场" },
-    { id: "herd", label: alertPods > 0 ? `牧群(${alertPods}!)` : "牧群" },
-    { id: "events", label: warnCount > 0 ? `告警(${warnCount})` : "告警" },
-    { id: "connect", label: "集群/连接" },
+  const tabs: readonly { readonly id: PanelTab; readonly num: string; readonly label: string }[] = [
+    { id: "ranch", num: "1", label: "牧场" },
+    { id: "herd", num: "2", label: alertPods > 0 ? `牧群(${alertPods}!)` : "牧群" },
+    { id: "events", num: "3", label: warnCount > 0 ? `告警(${warnCount})` : "告警" },
+    { id: "connect", num: "4", label: "连接" },
   ];
 
-  const hits: MouseHitBox<PanelTab>[] = [];
-  let line = "  ";
+  const tabHits: MouseHitBox<PanelTab>[] = [];
+  const actionHits: MouseHitBox<PanelActionHitKind>[] = [];
+  let left = "  ";
   let col = 2;
 
   for (const t of tabs) {
-    const isActive = t.id === activeTab;
-    const rawText = isActive ? `[ ${t.label} ]` : `  ${t.label}  `;
+    const isActive = t.id === state.tab && !state.showHelp;
+    const rawText = isActive ? `[${t.num} ${t.label}]` : ` ${t.num} ${t.label} `;
     const w = visibleWidth(rawText);
     if (col + w > width) break;
-    hits.push({ xStart: col, xEnd: col + w - 1, y, value: t.id });
-    line += isActive ? theme.bold(theme.fg("accent", rawText)) : theme.fg("muted", rawText);
+    tabHits.push({ xStart: col, xEnd: col + w - 1, y, value: t.id });
+    left += isActive ? theme.bold(theme.fg("accent", rawText)) : theme.fg("muted", rawText);
     col += w;
   }
 
-  return { line: fitLine(line, width), hits };
+  // Right-aligned clickable quick pills (mood + cluster prev/next) when width allows
+  const pills: Array<{ readonly styled: string; readonly rawW: number; readonly action?: PanelActionHitKind }> = [];
+  if (width >= 78) {
+    const moodText = `[${moodBadge(state.sceneMood)}]`;
+    pills.push({ styled: theme.fg("accent", moodText), rawW: visibleWidth(moodText), action: "cycle_mood" });
+  }
+  if (state.clusters.length > 1 && width >= 96) {
+    const idx = Math.max(
+      0,
+      state.clusters.findIndex((c) => c.id === state.selectedClusterId),
+    );
+    const prevTxt = "◀";
+    const midTxt = ` ${idx + 1}/${state.clusters.length} `;
+    const nextTxt = "▶";
+    pills.push({ styled: " ", rawW: 1 });
+    pills.push({ styled: theme.fg("muted", prevTxt), rawW: visibleWidth(prevTxt), action: "cluster_prev" });
+    pills.push({ styled: theme.fg("dim", midTxt), rawW: visibleWidth(midTxt) });
+    pills.push({ styled: theme.fg("muted", nextTxt), rawW: visibleWidth(nextTxt), action: "cluster_next" });
+  }
+  if (width >= 68) {
+    const helpTxt = state.showHelp ? "[?]" : " ? ";
+    pills.push({ styled: " ", rawW: 1 });
+    pills.push({
+      styled: state.showHelp ? theme.bold(theme.fg("accent", helpTxt)) : theme.fg("dim", helpTxt),
+      rawW: visibleWidth(helpTxt),
+      action: "toggle_help",
+    });
+  }
+
+  const rightTotalW = pills.reduce((sum, p) => sum + p.rawW, 0);
+  if (rightTotalW === 0 || col + 2 + rightTotalW > width) {
+    return { line: fitLine(left, width), tabHits, actionHits };
+  }
+
+  const rightStart = width - rightTotalW;
+  let rx = rightStart;
+  let rightStr = "";
+  for (const p of pills) {
+    if (p.action) {
+      actionHits.push({ xStart: rx, xEnd: rx + p.rawW - 1, y, value: p.action });
+    }
+    rightStr += p.styled;
+    rx += p.rawW;
+  }
+
+  const gap = Math.max(2, rightStart - col);
+  return { line: fitLine(`${left}${" ".repeat(gap)}${rightStr}`, width), tabHits, actionHits };
 }
 
 function renderPaddockCaptions(
@@ -109,7 +170,7 @@ function renderPaddockCaptions(
     const segW = Math.max(8, meta.xEnd - meta.xStart + 1);
     const slot = meta.slot;
     const isSel = meta.slotIndex === selectedSlotIndex;
-    const icon = slot.isIncubator ? "🥚" : slot.ready ? "🏡" : "⚠";
+    const icon = slot.isIncubator ? "🥚" : !slot.ready ? "⚠" : slot.isControlPlane ? "📡" : "🏡";
     const titleRaw = `${isSel ? "▸" : " "}${icon} ${slot.label}`;
     const titleStyled = isSel
       ? theme.bold(theme.fg("accent", titleRaw))
@@ -119,13 +180,15 @@ function renderPaddockCaptions(
     rowA.push(padToWidth(titleStyled, segW));
 
     const more = meta.hiddenPodCount > 0 ? ` +${meta.hiddenPodCount}` : "";
-    const detail = slot.isIncubator
-      ? theme.fg("warning", ` ${slot.pods.length} 待调度${more}`)
-      : ` ${slot.rolesLabel} C${slot.cpuPercent}% M${slot.memPercent}% · ${slot.pods.length}p${more}`;
-    const detailStyled =
-      slot.alertCount > 0 && !slot.isIncubator
-        ? theme.fg("warning", `${detail} !${slot.alertCount}`)
-        : theme.fg("dim", detail);
+    let detailStyled: string;
+    if (slot.isIncubator) {
+      detailStyled = theme.fg("warning", ` ${slot.pods.length} 待调度${more}`);
+    } else {
+      const peak = Math.max(slot.cpuPercent, slot.memPercent);
+      const miniBar = segW >= 30 ? `${renderMiniBar(peak, 4, theme)} ` : "";
+      const alertSeg = slot.alertCount > 0 ? ` ${theme.bold(theme.fg("error", `!${slot.alertCount}`))}` : "";
+      detailStyled = ` ${miniBar}${theme.fg("dim", `C${slot.cpuPercent}% M${slot.memPercent}% · ${slot.pods.length}p${more}`)}${alertSeg}`;
+    }
     rowB.push(padToWidth(detailStyled, segW));
 
     cursorX = meta.xEnd + 1;
@@ -139,24 +202,28 @@ function renderRanchHud(state: RanchPanelState, width: number, theme: Normalized
   const slot = state.currentSlot;
   const pod = state.currentPod;
 
-  if (pod) {
+  if (pod && slot) {
+    const pos = `[${state.selectedPodIndex + 1}/${slot.pods.length}]`;
     const cpu = pod.cpuUsageMillis !== undefined ? formatCpuMillis(pod.cpuUsageMillis) : `req ${formatCpuMillis(pod.cpuRequestMillis)}`;
     const mem = pod.memUsageBytes !== undefined ? formatMemoryBytes(pod.memUsageBytes) : `req ${formatMemoryBytes(pod.memRequestBytes)}`;
     lines.push(
       alignRow(
-        `  选中 ${animalBadge(pod)} ${theme.bold(pod.name)} ${theme.fg("muted", `(${pod.namespace})`)}`,
+        `  ${animalBadge(pod)} ${theme.bold(pod.name)} ${theme.fg("muted", `(${pod.namespace})`)} ${theme.fg("dim", pos)}`,
         `${theme.bold(theme.fg(healthColor(pod.health), pod.statusReason))} · ↻${pod.restarts} · ${pod.age}`,
         width,
       ),
     );
-    const subLeft = `  ${theme.fg("dim", `Owner ${pod.ownerKind}/${pod.ownerName} · CPU ${cpu} · MEM ${mem}`)}`;
-    const subRight = theme.fg("accent", "Enter 看日志/详情 · a AI诊断");
+    const clue = state.getPodClue(pod);
+    const subLeft = clue
+      ? `  ${theme.fg(pod.health === "error" ? "error" : "warning", `↳ ${sanitizeInline(clue)}`)}`
+      : `  ${theme.fg("dim", `Owner ${pod.ownerKind}/${pod.ownerName} · CPU ${cpu} · MEM ${mem}`)}`;
+    const subRight = theme.fg("accent", "Enter 详情 · g 日志 · a AI诊断");
     lines.push(alignRow(subLeft, subRight, width));
   } else if (slot?.paddock) {
     const n = slot.paddock.node;
     lines.push(
       alignRow(
-        `  选中牧区 🏡 ${theme.bold(n.name)} ${theme.fg("muted", `[${n.roles.join(",")}]`)}`,
+        `  🏡 牧区 ${theme.bold(n.name)} ${theme.fg("muted", `[${n.roles.join(",")}]`)}`,
         theme.bold(theme.fg(n.ready ? "success" : "error", n.status)),
         width,
       ),
@@ -170,7 +237,7 @@ function renderRanchHud(state: RanchPanelState, width: number, theme: Normalized
     );
   } else {
     lines.push(fitLine(`  ${theme.fg("dim", "空牧场 — 暂无可巡检的节点或 Pod。")}`, width));
-    lines.push(fitLine(`  ${theme.fg("dim", "按 Tab 切到「集群/连接」切换集群或接入 Rancher。")}`, width));
+    lines.push(fitLine(`  ${theme.fg("dim", "按 4 切到「连接」切换集群或接入 Rancher。")}`, width));
   }
 
   return lines;
@@ -182,6 +249,12 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
       { key: "Enter", label: "确认", primary: true },
       { key: "Esc", label: "取消", primary: true },
       { key: "Ctrl+U", label: "清空" },
+    ];
+  }
+  if (state.showHelp) {
+    return [
+      { key: "?", label: "关闭图鉴", primary: true },
+      { key: "Esc", label: "返回", primary: true },
     ];
   }
   if (state.inspector?.kind === "pod") {
@@ -199,26 +272,30 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
       { key: "↑↓", label: "选Pod", primary: true },
       { key: "Enter", label: "看Pod", primary: true },
       { key: "a", label: "AI诊断", primary: true },
+      { key: "r", label: "刷新" },
       { key: "Esc", label: "返回", primary: true },
     ];
   }
   if (state.tab === "ranch") {
     return [
-      { key: "←→", label: "换牧区", primary: true },
-      { key: "↑↓", label: "选牛羊", primary: true },
+      { key: "←→", label: "牧区", primary: true },
+      { key: "↑↓", label: "牛羊", primary: true },
       { key: "Enter", label: "详情", primary: true },
+      { key: "!", label: "找告警", primary: true },
+      { key: "g", label: "日志" },
       { key: "a", label: "AI诊断", primary: true },
-      { key: "i", label: "节点" },
-      { key: "c", label: "换集群" },
+      { key: "v", label: "昼夜" },
+      { key: "c", label: "集群" },
       { key: "Space", label: state.animPaused ? "续动" : "暂停" },
-      { key: "r", label: "刷新" },
+      { key: "?", label: "图鉴" },
       { key: "Esc", label: "关闭" },
     ];
   }
   if (state.tab === "herd") {
     return [
       { key: "↑↓", label: "选择", primary: true },
-      { key: "Enter", label: "详情", primary: true },
+      { key: "Enter", label: state.herdSubView === "workloads" ? "看Pods" : "详情", primary: true },
+      { key: "w", label: state.herdSubView === "workloads" ? "切Pods" : "切负载", primary: true },
       { key: "a", label: "AI诊断", primary: true },
       { key: "/", label: "搜索" },
       { key: "f", label: "仅异常" },
@@ -283,18 +360,18 @@ export function renderRanchPanel(
       : theme.fg("dim", "严格只读");
   lines.push(alignRow(headerLeft, headerRight, width));
 
-  // Tabs row
+  // Tabs + clickable mood/cluster/help pills
   const tabY = lines.length;
-  const { line: tabLine, hits: tabHits } = renderTabsRow(state.tab, state, width, tabY, theme);
+  const { line: tabLine, tabHits, actionHits } = renderTabsRow(state, width, tabY, theme);
   lines.push(tabLine);
   lines.push(renderRule(width, theme, "─", "borderMuted"));
 
   // Inline input bar when typing
   if (state.inputMode !== "none") {
     const promptLabels: Readonly<Record<string, string>> = {
-      filter_herd: "筛选 Pod / Namespace / 状态: ",
-      edit_url: "Rancher Server URL (https://...): ",
-      edit_token: "Rancher Token (隐藏回显): ",
+      filter_herd: "筛选 Pod / Workload / 状态: ",
+      edit_url: "Rancher Server URL (支持直接粘贴): ",
+      edit_token: "Rancher Token (隐藏回显，支持粘贴): ",
     };
     const prompt = promptLabels[state.inputMode] ?? "> ";
     const displayVal =
@@ -305,11 +382,12 @@ export function renderRanchPanel(
     lines.push(renderRule(width, theme, "─", "borderMuted"));
   }
 
-  // Reserve room for bottom notice + hint bar + closing rule
   const chromeBottomRows = (state.notice || state.error ? 1 : 0) + 2;
   const bodyBudget = Math.max(6, targetMaxRows - lines.length - chromeBottomRows);
 
-  if (state.loading && !snap && !state.inspector) {
+  if (state.showHelp) {
+    lines.push(...renderHelpView(width, bodyBudget, theme));
+  } else if (state.loading && !snap && !state.inspector) {
     lines.push(fitLine(`  ${theme.fg("muted", "正在加载 Rancher 像素牧场数据…")}`, width));
   } else if (state.inspector?.kind === "pod") {
     lines.push(...renderPodInspector(state.inspector, state, width, bodyBudget, theme));
@@ -320,7 +398,7 @@ export function renderRanchPanel(
       lines.push(fitLine(`  ${theme.bold(theme.fg("warning", "未能加载牧场数据"))}`, width));
       lines.push(
         fitLine(
-          `  ${theme.fg("muted", "按 r 重新拉取，或按 Tab 切到「集群/连接」配置 Rancher URL/Token 或切换 Demo 模拟牧场。")}`,
+          `  ${theme.fg("muted", "按 r 重新拉取，或按 4 切到「连接」配置 Rancher URL/Token 或切换 Demo 模拟牧场。")}`,
           width,
         ),
       );
@@ -331,14 +409,15 @@ export function renderRanchPanel(
       const hasPagination = buildPaddockSlots(snap).length > computeSlotsPerPage(width);
       const showPageRow = !showLegendRow && hasPagination && bodyBudget >= 13;
       const compactHud = bodyBudget <= 10;
-      // Exact chrome inside Ranch tab: summary(0|1) + captions(2) + legend/page(0|1) + rule(1) + hud(1|2)
       const baseNonCanvas =
         (showSummaryRow ? 1 : 0) + 2 + (showLegendRow || showPageRow ? 1 : 0) + (compactHud ? 2 : 3);
       const canvasRows = Math.max(6, Math.min(16, bodyBudget - baseNonCanvas));
 
       if (showSummaryRow) {
         const barW = width >= 100 ? 10 : 6;
-        const summaryLeft = `  牧区 ${s.readyNodes}/${s.totalNodes}  🐄${s.healthyPods}  ⚠${s.errorPods + s.warningPods}  🥚${s.pendingPods}`;
+        const alertTotal = s.errorPods + s.warningPods;
+        const alertBadge = alertTotal > 0 ? theme.bold(theme.fg("error", `⚠${alertTotal}`)) : theme.fg("dim", "⚠0");
+        const summaryLeft = `  牧区 ${s.readyNodes}/${s.totalNodes}  🐄${s.healthyPods}  ${alertBadge}  🥚${s.pendingPods}`;
         const summaryRight =
           width >= 72
             ? `CPU ${renderMiniBar(s.cpuPercent, barW, theme)} ${s.cpuPercent}%  MEM ${renderMiniBar(s.memPercent, barW, theme)} ${s.memPercent}%`
@@ -351,6 +430,7 @@ export function renderRanchPanel(
         widthCols: width,
         canvasRows,
         animTick: state.animTick,
+        mood: state.sceneMood,
         selectedSlotIndex: state.selectedSlotIndex,
         selectedPodIndex: state.selectedPodIndex,
       });
@@ -362,7 +442,7 @@ export function renderRanchPanel(
       if (showPageRow) {
         lines.push(
           fitLine(
-            `  ${theme.fg("dim", `牧区分页 ${scene.pageIndex + 1}/${scene.totalPages} · ←/→ 切换牧区 · 图例: 🐄Deploy 🐃Sts 🐕DS 🐑Job 🥚Pending 🚨Error`)}`,
+            `  ${theme.fg("dim", `牧区分页 ${scene.pageIndex + 1}/${scene.totalPages} · ←/→ 翻页 · ! 瞬移告警 · ? 图鉴`)}`,
             width,
           ),
         );
@@ -370,7 +450,7 @@ export function renderRanchPanel(
         const pagePrefix = scene.totalPages > 1 ? `分页 ${scene.pageIndex + 1}/${scene.totalPages} · ` : "";
         lines.push(
           fitLine(
-            `  ${theme.fg("dim", `${pagePrefix}图例: 🐄Deployment · 🐃StatefulSet · 🐕DaemonSet · 🐑Job · 🌾Completed · 🥚Pending · 🚨故障`)}`,
+            `  ${theme.fg("dim", `${pagePrefix}图例: 🐄Deploy · 🐃Sts · 🐕DS · 🐑Job · 🌾Done · 🥚Pending · 🚨故障 · ? 展开完整图鉴`)}`,
             width,
           ),
         );
@@ -388,7 +468,6 @@ export function renderRanchPanel(
     lines.push(...renderConnectTab(state, width, bodyBudget, theme, rowMap, lines.length));
   }
 
-  // Notice / error strip
   if (state.error) {
     lines.push(fitLine(`  ${theme.fg("error", `✖ ${sanitizeInline(state.error)}`)}`, width));
   } else if (state.notice) {
@@ -399,6 +478,6 @@ export function renderRanchPanel(
   lines.push(renderRule(width, theme, "─", "borderMuted"));
   lines.push(renderHintsBar(buildFooterHints(state), width, theme));
 
-  opts.onHitMap?.({ tabHits, rowMap, canvasOffsetY, paddockMetas, animalHits });
+  opts.onHitMap?.({ tabHits, actionHits, rowMap, canvasOffsetY, paddockMetas, animalHits });
   return lines.map((line) => fitLine(line, width));
 }

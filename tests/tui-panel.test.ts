@@ -126,6 +126,61 @@ describe("Pixel Ranch TUI panel & dock widget", () => {
     expect(shortLines.length).toBeLessThanOrEqual(16);
     const medLines = renderRanchPanel(state, 80, undefined, { terminalRows: 20 });
     expect(medLines.length).toBeLessThanOrEqual(20);
+
+    // Jump to next alert (`!`), root-cause clue, mood cycling, Workloads sub-view, Help view, and auto-fade notice
+    const hit1 = state.jumpToNextAlert();
+    expect(hit1).not.toBeNull();
+    expect(hit1!.total).toBeGreaterThanOrEqual(3);
+    expect(hit1!.pod.health === "error" || hit1!.pod.health === "warning" || hit1!.pod.health === "pending").toBe(true);
+    const sickPod = snap.allPods.find((p) => p.health === "error")!;
+    expect(state.getPodClue(sickPod)).toContain("OOMKilled");
+
+    expect(state.cycleSceneMood()).toBe("sunset");
+    expect(state.cycleSceneMood()).toBe("night");
+    expect(state.cycleSceneMood()).toBe("day");
+
+    // Workloads sub-view & inline Help guide stay strictly width-bounded
+    state.switchTab("herd");
+    state.herdSubView = "workloads";
+    for (const line of renderRanchPanel(state, 96, undefined, { terminalRows: 28 })) {
+      expect(visibleWidth(line)).toBeLessThanOrEqual(96);
+    }
+    state.showHelp = true;
+    const helpLines = renderRanchPanel(state, 96, undefined, { terminalRows: 28 });
+    expect(helpLines.join("\n")).toContain("像素牧场图鉴");
+    for (const line of helpLines) {
+      expect(visibleWidth(line)).toBeLessThanOrEqual(96);
+    }
+    state.showHelp = false;
+
+    // Clickable action pills emitted on wide screens
+    let capturedHitMap: any = null;
+    renderRanchPanel(state, 120, undefined, {
+      terminalRows: 28,
+      onHitMap: (m) => {
+        capturedHitMap = m;
+      },
+    });
+    expect(capturedHitMap.actionHits.some((h: any) => h.value === "cycle_mood")).toBe(true);
+    expect(capturedHitMap.actionHits.some((h: any) => h.value === "toggle_help")).toBe(true);
+
+    // Notice auto-expires after TTL
+    state.setNotice("ephemeral toast", "info", 100);
+    expect(state.expireNoticeIfNeeded(Date.now() + 500)).toBe(true);
+    expect(state.notice).toBeNull();
+
+    // Dock bar cleanly closes alert parentheses across all viewport widths
+    for (const w of [60, 80, 96, 110, 120, 160]) {
+      const dockLine = renderRanchDockLines(
+        { active: true, clusterId: snap.cluster.id, snapshot: snap, updatedAt: snap.fetchedAt },
+        w,
+      )[0]!;
+      expect(visibleWidth(dockLine)).toBeLessThanOrEqual(w);
+      const strippedDock = dockLine.replace(/\x1b\[[0-9;]*m/g, "");
+      const openParens = (strippedDock.match(/\(/g) ?? []).length;
+      const closeParens = (strippedDock.match(/\)/g) ?? []).length;
+      expect(openParens).toBe(closeParens);
+    }
   });
 
   it("decodes Kitty CSI-u keys and bracketed paste payloads cleanly", () => {

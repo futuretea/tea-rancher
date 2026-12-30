@@ -3,8 +3,10 @@
  *
  * - Strictly gated by `isInteractiveTuiMode(ctx)` (never hijacks RPC mode).
  * - Sets `capturesViewportInput = true` (inline panel, never `overlay: true`).
- * - Supports Kitty CSI-u keys, bracketed paste, mouse click on paddocks &
- *   individual pixel animals, and streaming-safe AI diagnosis handoff.
+ * - Supports Kitty CSI-u keys, bracketed paste, 1-4 quick tabs, `!` alert jump,
+ *   `g` direct-to-logs, `v` day/sunset/night mood switch, `?` inline guide,
+ *   mouse click on tabs/mood/cluster switcher/paddocks/animals, and
+ *   streaming-safe AI diagnosis handoff.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -13,7 +15,7 @@ import { writeTeaRancherConfig } from "../config.js";
 import { ANIMATION_TICK_MS } from "../constants.js";
 import { maskToken, redactSecretText, sanitizeInline } from "../fs-atomic.js";
 import { type PanelActionDeps, RanchPanelActions } from "./panel-actions.js";
-import { type PanelHitMap, renderRanchPanel } from "./panel-render.js";
+import { type PanelActionHitKind, type PanelHitMap, renderRanchPanel } from "./panel-render.js";
 import { type PanelTab, RanchPanelState } from "./panel-state.js";
 import { type ParsedKey, type TuiThemeLike, isInteractiveTuiMode, parseTerminalKey } from "./ui-kit.js";
 
@@ -30,6 +32,12 @@ interface TuiLike {
   requestRender(): void;
   readonly terminal?: { readonly rows?: number };
 }
+
+const MOOD_LABELS = {
+  day: "☀️ 晴昼牧场",
+  sunset: "🌇 晚霞牧场",
+  night: "🌙 萤火夜空",
+} as const;
 
 class RanchPanelComponent {
   focused = false;
@@ -58,29 +66,17 @@ class RanchPanelComponent {
     this.onDone = onDone;
 
     const cfg = params.service.getResolvedConfig();
-    const mode = params.service.getEffectiveMode();
     this.state = new RanchPanelState({
       tab: params.initialTab ?? "ranch",
-      mode,
+      mode: params.service.getEffectiveMode(),
       configured: cfg.configured,
       serverUrl: cfg.serverUrl,
-      maskedToken: cfg.token
-        ? maskToken(cfg.token)
-        : cfg.accessKey
-          ? `${sanitizeInline(cfg.accessKey)}:***`
-          : "",
+      maskedToken: cfg.token ? maskToken(cfg.token) : cfg.accessKey ? `${sanitizeInline(cfg.accessKey)}:***` : "",
       tlsInsecure: cfg.tlsInsecure,
       dockEnabled: cfg.dockEnabled || params.poller.getState().active,
       selectedClusterId: params.initialClusterId ?? cfg.defaultClusterId,
     });
-
-    this.actions = new RanchPanelActions({
-      deps: params,
-      state: this.state,
-      isClosed: () => this.closed,
-      repaint: () => this.repaint(),
-    });
-
+    this.actions = new RanchPanelActions({ deps: params, state: this.state, isClosed: () => this.closed, repaint: () => this.repaint() });
     this.startAnimationTimer();
     void this.actions.loadData(false);
   }
@@ -92,9 +88,12 @@ class RanchPanelComponent {
   private startAnimationTimer(): void {
     if (this.animTimer) return;
     this.animTimer = setInterval(() => {
-      if (this.closed || this.state.animPaused) return;
-      if (this.state.tab === "ranch" && !this.state.inspector && this.state.snapshot) {
+      if (this.closed) return;
+      const noticeCleared = this.state.expireNoticeIfNeeded();
+      if (!this.state.animPaused && this.state.tab === "ranch" && !this.state.inspector && !this.state.showHelp && this.state.snapshot) {
         this.state.animTick = (this.state.animTick + 1) % 10_000;
+        this.repaint();
+      } else if (noticeCleared) {
         this.repaint();
       }
     }, ANIMATION_TICK_MS);
@@ -112,6 +111,46 @@ class RanchPanelComponent {
     this.close();
   }
 
+  private triggerMoodCycle(): void {
+    const mood = this.state.cycleSceneMood();
+    this.state.setNotice(`已切换光影氛围：${MOOD_LABELS[mood]}`, "info");
+    this.repaint();
+  }
+
+  private triggerClusterStep(delta: -1 | 1): void {
+    const next = this.state.stepCluster(delta);
+    if (!next) {
+      this.state.setNotice("当前仅发现 1 个集群。", "info");
+      this.repaint();
+      return;
+    }
+    this.state.setNotice(`正在切换牧场：${next.name}`, "info");
+    void this.actions.loadData(false);
+  }
+
+  private triggerJumpToNextAlert(): void {
+    if (!this.state.snapshot) {
+      this.state.setNotice("尚未加载牧场数据。", "warning");
+      return this.repaint();
+    }
+    const hit = this.state.jumpToNextAlert();
+    if (!hit) {
+      this.state.setNotice("☀️ 当前牧场全群健康，无告警对象。", "success");
+    } else {
+      this.state.setNotice(
+        `⚡ 告警 ${hit.index}/${hit.total}: ${hit.pod.namespace}/${hit.pod.name} (${hit.pod.statusReason})`,
+        hit.pod.health === "error" ? "error" : "warning",
+      );
+    }
+    this.repaint();
+  }
+
+  private openPodLogsDirect(pod: NonNullable<RanchPanelState["currentPod"]>): void {
+    this.state.openPodInspector(pod, "logs");
+    this.repaint();
+    void this.actions.loadPodLogs();
+  }
+
   private handleTextInput(data: string): void {
     const key = parseTerminalKey(data);
     if (!key) return;
@@ -120,12 +159,17 @@ class RanchPanelComponent {
       this.state.inputBuffer = "";
     } else if (key.kind === "ctrlU") {
       this.state.inputBuffer = "";
-      if (this.state.inputMode === "filter_herd") this.state.herdFilter = "";
+      if (this.state.inputMode === "filter_herd") {
+        this.state.herdFilter = "";
+        this.state.herdCursor = 0;
+        this.state.workloadCursor = 0;
+      }
     } else if (key.kind === "backspace") {
       this.state.inputBuffer = this.state.inputBuffer.slice(0, -1);
       if (this.state.inputMode === "filter_herd") {
         this.state.herdFilter = this.state.inputBuffer;
         this.state.herdCursor = 0;
+        this.state.workloadCursor = 0;
       }
     } else if (key.kind === "enter") {
       const mode = this.state.inputMode;
@@ -135,6 +179,7 @@ class RanchPanelComponent {
       if (mode === "filter_herd") {
         this.state.herdFilter = val;
         this.state.herdCursor = 0;
+        this.state.workloadCursor = 0;
       } else if (mode === "edit_url") {
         void this.actions.saveServerUrl(val);
         return;
@@ -147,6 +192,7 @@ class RanchPanelComponent {
       if (this.state.inputMode === "filter_herd") {
         this.state.herdFilter = this.state.inputBuffer;
         this.state.herdCursor = 0;
+        this.state.workloadCursor = 0;
       }
     }
     this.repaint();
@@ -159,6 +205,14 @@ class RanchPanelComponent {
     if (!key) return;
     if (key.kind === "ctrlC") return this.close();
 
+    if (this.state.showHelp) {
+      if (key.kind === "esc" || (key.kind === "char" && key.value === "?")) {
+        this.state.showHelp = false;
+        this.repaint();
+      }
+      return;
+    }
+
     if (this.state.inspector) {
       this.handleInspectorKey(key);
       return;
@@ -169,6 +223,19 @@ class RanchPanelComponent {
       this.state.cycleTab(key.kind === "tab" ? 1 : -1);
       this.repaint();
       return;
+    }
+
+    // Global shortcuts across tabs
+    if (key.kind === "char") {
+      if (key.value === "1") { this.state.switchTab("ranch"); return this.repaint(); }
+      if (key.value === "2") { this.state.switchTab("herd"); return this.repaint(); }
+      if (key.value === "3") { this.state.switchTab("events"); return this.repaint(); }
+      if (key.value === "4") { this.state.switchTab("connect"); return this.repaint(); }
+      if (key.value === "?") { this.state.showHelp = true; return this.repaint(); }
+      if (key.value === "!") return this.triggerJumpToNextAlert();
+      if (key.value === "[") return this.triggerClusterStep(-1);
+      if (key.value === "]") return this.triggerClusterStep(1);
+      if (key.value.toLowerCase() === "v") return this.triggerMoodCycle();
     }
 
     if (this.state.tab === "ranch") this.handleRanchKey(key);
@@ -193,6 +260,8 @@ class RanchPanelComponent {
       else if (key.kind === "down") insp.podCursor = Math.min(Math.max(0, insp.pods.length - 1), insp.podCursor + 1);
       else if (key.kind === "enter" && insp.pods[insp.podCursor]) {
         this.state.openPodInspector(insp.pods[insp.podCursor]!, "overview");
+      } else if (key.kind === "char" && key.value.toLowerCase() === "g" && insp.pods[insp.podCursor]) {
+        return this.openPodLogsDirect(insp.pods[insp.podCursor]!);
       } else if (key.kind === "char" && key.value.toLowerCase() === "r") {
         void this.actions.loadData(true);
         return;
@@ -201,7 +270,6 @@ class RanchPanelComponent {
       return;
     }
 
-    // Pod inspector keys
     if (insp.view === "logs") {
       if (key.kind === "up") insp.logScroll = Math.max(0, insp.logScroll - 1);
       else if (key.kind === "down") insp.logScroll = Math.min(insp.logMaxScroll, insp.logScroll + 1);
@@ -260,6 +328,8 @@ class RanchPanelComponent {
       else if (ch === " ") {
         this.state.animPaused = !this.state.animPaused;
         this.state.setNotice(this.state.animPaused ? "牧场动画已暂停" : "牧场动画已恢复", "info");
+      } else if (ch === "g" && this.state.currentPod) {
+        return this.openPodLogsDirect(this.state.currentPod);
       } else if (ch === "i" && this.state.currentSlot?.paddock) {
         const p = this.state.currentSlot.paddock;
         this.state.openNodeInspector(p.node, p.pods);
@@ -267,36 +337,57 @@ class RanchPanelComponent {
         return this.triggerAiDiagnose();
       } else if (ch === "r") {
         return void this.actions.loadData(true);
-      } else if (ch === "c" && this.state.clusters.length > 1) {
-        const idx = this.state.clusters.findIndex((c) => c.id === this.state.selectedClusterId);
-        const next = this.state.clusters[(idx + 1) % this.state.clusters.length]!;
-        this.state.selectedClusterId = next.id;
-        this.state.selectedSlotIndex = 0;
-        this.state.selectedPodIndex = 0;
-        return void this.actions.loadData(false);
+      } else if (ch === "c") {
+        return this.triggerClusterStep(1);
       }
     }
     this.repaint();
   }
 
   private handleHerdKey(key: ParsedKey): void {
-    const list = this.state.filteredPods;
-    if (key.kind === "up") this.state.herdCursor = Math.max(0, this.state.herdCursor - 1);
-    else if (key.kind === "down") this.state.herdCursor = Math.min(Math.max(0, list.length - 1), this.state.herdCursor + 1);
-    else if (key.kind === "pageUp") this.state.herdCursor = Math.max(0, this.state.herdCursor - 8);
-    else if (key.kind === "pageDown") this.state.herdCursor = Math.min(Math.max(0, list.length - 1), this.state.herdCursor + 8);
-    else if (key.kind === "enter" && list[this.state.herdCursor]) {
-      this.state.openPodInspector(list[this.state.herdCursor]!, "overview");
+    const isWl = this.state.herdSubView === "workloads";
+    const listLen = isWl ? this.state.filteredWorkloads.length : this.state.filteredPods.length;
+    const stepCursor = (delta: number) => {
+      if (isWl) {
+        this.state.workloadCursor = Math.max(0, Math.min(Math.max(0, listLen - 1), this.state.workloadCursor + delta));
+      } else {
+        this.state.herdCursor = Math.max(0, Math.min(Math.max(0, listLen - 1), this.state.herdCursor + delta));
+      }
+    };
+
+    if (key.kind === "up") stepCursor(-1);
+    else if (key.kind === "down") stepCursor(1);
+    else if (key.kind === "pageUp") stepCursor(-8);
+    else if (key.kind === "pageDown") stepCursor(8);
+    else if (key.kind === "enter") {
+      if (isWl) {
+        const wl = this.state.filteredWorkloads[this.state.workloadCursor];
+        if (wl) {
+          this.state.herdSubView = "pods";
+          this.state.herdNamespace = wl.namespace;
+          this.state.herdFilter = wl.name;
+          this.state.herdCursor = 0;
+          this.state.setNotice(`已筛出 ${wl.kind} ${wl.namespace}/${wl.name} 关联 Pods`, "info");
+        }
+      } else {
+        const pod = this.state.filteredPods[this.state.herdCursor];
+        if (pod) this.state.openPodInspector(pod, "overview");
+      }
     } else if (key.kind === "char") {
       const ch = key.value.toLowerCase();
       if (key.value === "/") {
         this.state.inputMode = "filter_herd";
         this.state.inputBuffer = this.state.herdFilter;
+      } else if (ch === "w") {
+        this.state.herdSubView = isWl ? "pods" : "workloads";
       } else if (ch === "f") {
         this.state.herdAlertsOnly = !this.state.herdAlertsOnly;
         this.state.herdCursor = 0;
+        this.state.workloadCursor = 0;
       } else if (ch === "n") {
         this.state.cycleNamespaceFilter();
+      } else if (ch === "g" && !isWl && this.state.filteredPods[this.state.herdCursor]) {
+        return this.openPodLogsDirect(this.state.filteredPods[this.state.herdCursor]!);
       } else if (ch === "a") {
         return this.triggerAiDiagnose();
       } else if (ch === "r") {
@@ -371,6 +462,13 @@ class RanchPanelComponent {
     this.repaint();
   }
 
+  private handleActionHit(action: PanelActionHitKind): void {
+    if (action === "cycle_mood") return this.triggerMoodCycle();
+    if (action === "cluster_prev") return this.triggerClusterStep(-1);
+    if (action === "cluster_next") return this.triggerClusterStep(1);
+    if (action === "toggle_help") { this.state.showHelp = !this.state.showHelp; this.repaint(); }
+  }
+
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (this.closed || this.state.inputMode !== "none") return undefined;
     if (event.type === "wheel" && event.wheelDelta) {
@@ -380,13 +478,12 @@ class RanchPanelComponent {
     if (event.type !== "click" || event.button !== "left" || !this.hitMap) return undefined;
 
     const hitTab = this.hitMap.tabHits.find((h) => h.y === event.y && event.x >= h.xStart && event.x <= h.xEnd);
-    if (hitTab) {
-      this.state.switchTab(hitTab.value);
-      this.repaint();
-      return { handled: true };
-    }
+    if (hitTab) { this.state.switchTab(hitTab.value); this.repaint(); return { handled: true }; }
 
-    if (this.state.tab === "ranch" && !this.state.inspector && this.hitMap.canvasOffsetY >= 0) {
+    const hitAction = this.hitMap.actionHits.find((h) => h.y === event.y && event.x >= h.xStart && event.x <= h.xEnd);
+    if (hitAction) { this.handleActionHit(hitAction.value); return { handled: true }; }
+
+    if (this.state.tab === "ranch" && !this.state.inspector && !this.state.showHelp && this.hitMap.canvasOffsetY >= 0) {
       const localY = event.y - this.hitMap.canvasOffsetY;
       const animalHit = this.hitMap.animalHits.find(
         (h) => event.x >= h.xStart && event.x <= h.xEnd && localY >= h.yRowStart && localY <= h.yRowEnd,
@@ -417,8 +514,10 @@ class RanchPanelComponent {
     const rowIdx = this.hitMap.rowMap.get(event.y);
     if (rowIdx !== undefined) {
       if (this.state.inspector?.kind === "node") this.state.inspector.podCursor = rowIdx;
-      else if (this.state.tab === "herd") this.state.herdCursor = rowIdx;
-      else if (this.state.tab === "events") this.state.eventsCursor = rowIdx;
+      else if (this.state.tab === "herd") {
+        if (this.state.herdSubView === "workloads") this.state.workloadCursor = rowIdx;
+        else this.state.herdCursor = rowIdx;
+      } else if (this.state.tab === "events") this.state.eventsCursor = rowIdx;
       else if (this.state.tab === "connect") this.state.connectCursor = rowIdx;
       this.repaint();
       return { handled: true };
