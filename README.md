@@ -74,6 +74,15 @@ export TEA_RANCHER_TOKEN_FILE="/path/to/rancher-token"
 | `/rancher dock [on\|off]` | Toggle below-editor live mini-ranch strip |
 | `/rancher status` | Show current mode, server, masked credentials & dock status |
 
+## Scoped troubleshooting (interactive TUI only)
+
+Use `/rancher scope` to list namespaces (including empty ones), `/rancher scope shop` to list just that namespace's Pods, or `/rancher scope shop payment-worker-7c9d8f-x4k2p` to open one Pod directly. Demo uses sample namespaces, references and simulated events. To change clusters, run `/rancher use <cluster>` and reopen. Live does not switch clusters if the configured target is missing.
+
+- Search loaded rows with `/` (Enter applies, Esc cancels), move with arrows or page keys, Enter to drill down, `f` for unhealthy Pods only. Esc goes back one level, Ctrl+C closes. Opening a child stops parent pagination. Back reuses that snapshot; `r` restarts the current level. Partial results do not establish absence or health.
+- Scroll details with arrows. Use `c` to cycle containers, `g` for logs (also from a Pod list), `l` to toggle logs and `p` for previous logs. Live checks controllers and events by UID, and verifies the Pod before and after logs, not the container restart instance. Requests are not measured usage.
+- Live needs Rancher cluster discovery. Depending on the path, grant list namespaces, list pods, get pods, get relevant controllers, list events and get pods/log. Known names bypass parent lists. Lists request 200 rows per page sequentially; each request still has a 15 s / 16 MiB limit (logs: 120 lines / 256 KiB). Try a known Pod directly if a list is too large. No global snapshot fallback; an enabled Dock polls independently.
+- Press `a` in details or logs to close and send a redacted summary to Tea conversation history (queued if busy): identity, status, verified ownership, up to three event summaries and evidence gaps. No log text, event messages or extra lookups. Scope applies to this panel only; AI tool permissions are unchanged and later tools can still query the whole cluster.
+
 ## Development
 
 ```bash

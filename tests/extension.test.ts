@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -226,5 +226,109 @@ describe("tea-rancher extension lifecycle, strict read-only tools & commands", (
     await cmd.handler("", treeCtx);
     expect(resolvedViaTree).toBe(true);
     expect(mock.sentMessages).toHaveLength(1);
+  });
+});
+
+describe("scope command", () => {
+  it("completes scope and never opens a global snapshot for invalid or non-interactive scope", async () => {
+    const mock = createMockPi();
+    const httpGet = vi.fn();
+    registerTeaRancherExtension(mock.pi, { agentDir: makeTempDir(), env: {}, httpGet });
+    const cmd = mock.commands.get("rancher");
+    const ui = { notify: vi.fn(), custom: vi.fn() };
+    await cmd.handler("scope shop", { mode: "rpc", hasUI: true, ui });
+    expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("TUI"), "warning");
+    for (const input of ["scope ../ns", "scope shop bad%2fpod", "scope shop pod extra"]) {
+      await cmd.handler(input, { mode: "tui", hasUI: true, ui });
+    }
+    expect(ui.notify).toHaveBeenCalledTimes(4);
+    expect(cmd.getArgumentCompletions("sco")[0].value).toBe("scope");
+    expect(ui.custom).not.toHaveBeenCalled();
+    expect(httpGet).not.toHaveBeenCalled();
+  });
+
+  it.each(["missing", "named", "redirect", "denied"])("honors live discovery and directory errors: %s", async (mode) => {
+    const agentDir = makeTempDir();
+    const mock = createMockPi();
+    const paths: string[] = [];
+    const defaultClusterId = mode === "missing" ? "missing" : "test";
+    writeFileSync(join(agentDir, "tea-rancher.json"), JSON.stringify({ defaultClusterId }));
+    registerTeaRancherExtension(mock.pi, {
+      agentDir, env: { TEA_RANCHER_URL: "https://example.invalid", TEA_RANCHER_TOKEN: "fixture-only" },
+      httpGet: async ({ url }) => {
+        const path = new URL(url).pathname;
+        paths.push(path);
+        if (path === "/v3/clusters") return { status: 200, body: JSON.stringify({ data: [
+          { id: "c-wrong", name: "c-right" }, { id: "c-right", name: "test" },
+        ] }) };
+        return { status: mode === "redirect" ? 302 : mode === "denied" ? 403 : 200,
+          body: JSON.stringify({ items: [{ metadata: { name: "empty-ns", uid: "empty" } }] }) };
+      },
+    });
+    const ctx = { hasUI: true, mode: "tui", ui: {
+      setWidget: vi.fn(), setStatus: vi.fn(), notify: vi.fn(),
+      custom: async (factory: any) => {
+        const panel = factory({ terminal: { rows: 12 }, requestRender() {} }, {}, {}, () => {});
+        const expected = mode === "missing" ? "默认集群不可用" : mode === "redirect" ? "302" : mode === "denied" ? "403" : "empty-ns";
+        await vi.waitFor(() => expect(panel.render(40).join("\n")).toContain(expected));
+        if (mode === "denied") expect(panel.render(40).join("\n")).toContain("/rancher scope <namespace>");
+        panel.handleInput("\x1b");
+      },
+    } };
+    await mock.commands.get("rancher").handler("scope", ctx);
+    expect(paths).toEqual(mode === "missing" ? ["/v3/clusters"] : ["/v3/clusters", "/k8s/clusters/c-right/api/v1/namespaces"]);
+  });
+
+  it("keeps the Dock isolated and closes an in-flight scope on session switch", async () => {
+    const mock = createMockPi();
+    const mounts: boolean[] = [];
+    let panel: any;
+    const ctx: any = { hasUI: true, mode: "tui", ui: {
+      notify: vi.fn(), setStatus: vi.fn(),
+      setWidget: (_key: string, value: unknown) => mounts.push(value !== undefined),
+      custom: vi.fn((factory) => new Promise((resolve) => {
+        panel = factory({ terminal: { rows: 16 }, requestRender() {} }, {}, {}, resolve);
+      })),
+    } };
+    registerTeaRancherExtension(mock.pi, { agentDir: makeTempDir(), env: { TEA_RANCHER_DEMO: "1" } });
+    const cmd = mock.commands.get("rancher");
+    await cmd.handler("dock on", ctx);
+    const open = cmd.handler("scope shop", ctx);
+    await vi.waitFor(() => expect(panel.render(80).join("\n")).toContain("payment-worker"));
+    await cmd.handler("", ctx);
+    expect(ctx.ui.custom).toHaveBeenCalledTimes(1);
+    expect(mounts.at(-1)).toBe(false);
+    panel.handleInput("\x1b");
+    await open;
+    expect(mounts.at(-1)).toBe(true);
+    const pending = cmd.handler("scope", ctx);
+    for (const fn of mock.handlers.get("session_tree") ?? []) fn({}, ctx);
+    await pending;
+    expect(panel.render(80)).toEqual([]);
+    expect(mock.sentMessages).toEqual([]);
+    for (const fn of mock.handlers.get("session_shutdown") ?? []) fn({}, ctx);
+  });
+
+  it.each([false, true])("scope-handoff respects session invalidation before delivery (switch=%s)", async (switchSession) => {
+    const mock = createMockPi();
+    registerTeaRancherExtension(mock.pi, { agentDir: makeTempDir(), env: { TEA_RANCHER_DEMO: "1" } });
+    const ctx: any = { hasUI: true, mode: "tui", isIdle: () => false, ui: {
+      notify: vi.fn(), setWidget: vi.fn(), setStatus: vi.fn(),
+      custom: async (factory: any) => {
+        let result: unknown;
+        const component = factory({ terminal: { rows: 30 }, requestRender() {} }, {}, {}, (value: unknown) => { result = value; });
+        await vi.waitFor(() => expect(component.render(100).join("\n")).toContain("OOMKilled"));
+        component.handleInput("a");
+        if (switchSession) for (const fn of mock.handlers.get("session_tree") ?? []) fn({}, ctx);
+        return result;
+      },
+    } };
+    await mock.commands.get("rancher").handler("scope shop payment-worker-7c9d8f-x4k2p", ctx);
+    expect(mock.sentMessages).toHaveLength(switchSession ? 0 : 1);
+    if (!switchSession) {
+      expect(mock.sentMessages[0]!.opts).toEqual({ deliverAs: "followUp" });
+      expect(mock.sentMessages[0]!.msg).toContain("DEMO");
+      expect(mock.sentMessages[0]!.msg).toContain("OOMKilled");
+    }
   });
 });

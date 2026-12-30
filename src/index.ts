@@ -16,7 +16,9 @@ import { RanchService } from "./ranch-service.js";
 import type { HttpGetImpl } from "./rancher-http.js";
 import { createRancherToolDefinitions } from "./tools.js";
 import { syncRanchDockWidget } from "./tui/dock-widget.js";
-import { openRanchPanel } from "./tui/panel-host.js";
+import { openRanchPanel, type OpenRanchPanelParams } from "./tui/panel-host.js";
+import { openScopePanel } from "./tui/scope-panel.js";
+import { resourceName } from "./scope-reader.js";
 import type { PanelTab } from "./tui/panel-state.js";
 import { isInteractiveTuiMode } from "./tui/ui-kit.js";
 
@@ -139,6 +141,7 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
     ctx: ExtensionContext,
     initialTab: PanelTab = "ranch",
     initialClusterId?: string,
+    scope?: string[],
   ): Promise<boolean> => {
     if (panelOpen) return true;
     if (!isInteractiveTuiMode(ctx) || typeof ctx.ui.custom !== "function") {
@@ -148,7 +151,7 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
     panelOpen = true;
     syncDock(true, ctx);
     try {
-      return await openRanchPanel({
+      const params: OpenRanchPanelParams = {
         pi,
         ctx,
         service,
@@ -159,10 +162,11 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
         initialTab,
         initialClusterId,
         onRegisterCloser: (closer) => {
-          activePanelCloser = closer;
+          if (sessionEpoch === openEpoch) activePanelCloser = closer;
         },
         isSessionValid: () => sessionEpoch === openEpoch,
-      });
+      };
+      return scope ? await openScopePanel(params, scope, deps.httpGet, now) : await openRanchPanel(params);
     } finally {
       if (sessionEpoch === openEpoch) {
         activePanelCloser = null;
@@ -199,6 +203,23 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
     getArgumentCompletions: (prefix) => buildRancherCompletions(prefix),
     handler: async (args, ctx) => {
       activeCtx = ctx;
+      const [sub, ...scope] = args.trim().split(/\s+/);
+      if (sub?.toLowerCase() === "scope") {
+        try {
+          if (scope.length > 2) throw new Error("Unexpected arguments");
+          scope.forEach((part, index) => resourceName(part, index === 0));
+        } catch {
+          ctx.ui?.notify?.("用法: /rancher scope [namespace [pod]]，请使用有效的资源名。", "warning");
+          return;
+        }
+        if (!isInteractiveTuiMode(ctx) || typeof ctx.ui.custom !== "function") {
+          ctx.ui?.notify?.("/rancher scope 仅支持交互式 TUI。", "warning");
+          return;
+        }
+        syncToolsActive(true);
+        await openPanelSingle(ctx, "ranch", undefined, scope);
+        return;
+      }
       await dispatchRancherCommand(args, ctx as ExtensionCommandContext, runtime);
     },
   });

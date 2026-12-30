@@ -54,6 +54,15 @@ tea install .
 - `/rancher connect https://rancher.example.com [--insecure]` 交互式输入 Token 接入真实 Rancher（避免 Token 留在命令历史中；也支持通过 `TEA_RANCHER_URL` + `TEA_RANCHER_TOKEN_FILE` / `TEA_RANCHER_TOKEN` 环境变量配置）
 - `/rancher dock on` 在输入框下方挂载单行迷你牧场实时状态条（左键点击随时巡场）
 
+## 大集群：按范围排障（仅交互式 TUI）
+
+`/rancher scope` 列出命名空间（含空命名空间），`/rancher scope shop` 只列该范围的 Pod，`/rancher scope shop payment-worker-7c9d8f-x4k2p` 直接查看实例。Demo 目录来自样本，归属和事件为模拟数据。用 `/rancher use <cluster>` 切换默认集群后重开；Live 默认目标不可用时不会换到别的集群。
+
+- `/` 搜索已读行，Enter 确认、Esc 撤销；↑↓ 或翻页键选中，Enter 下钻，`f` 只看异常 Pod。Esc 逐层返回，Ctrl+C 关闭。进入子页会暂停父列表，返回仍看原数据；`r` 从头刷新当前层。未完成不是空列表或健康结论。
+- 详情用 ↑↓ 浏览，`c` 切容器，`g` 读日志（列表也可），`l` 在详情与日志间切换，`p` 切前次日志。Live 按 UID 核对控制器和事件，日志前后各核对一次 Pod，不保证同一次容器重启。申请量不是实测用量。
+- Live 需要 Rancher 集群发现权限；按路径分别需要 list namespaces、list pods、get pods、get 对应控制器、list events、get pods/log。已知名称时可跳过上级列表。列表串行请求每页 200 条，单次仍限 15 秒、16 MiB，日志限 120 行、256 KiB。超限可直达已知 Pod。没有全局快照回退；已启用的 Dock 仍独立轮询。
+- 在详情或日志按 `a` 关闭面板，将当时的脱敏摘要交给 Tea，进入对话历史（忙时排队）。包含身份、状态、核实的归属、最多三条事件摘要与证据缺口；不附日志正文或事件消息，不补查。范围只约束本次面板，不改变工具权限，后续 AI 工具仍可能读取全局。
+
 ## 开发与验证
 
 ```bash

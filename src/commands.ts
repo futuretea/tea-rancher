@@ -21,6 +21,7 @@ export interface RanchCommandRuntime {
 }
 
 const SUBCOMMANDS = [
+  { value: "scope", description: "定向排障: /rancher scope [namespace [pod]]" },
   { value: "ranch", description: "打开像素牧场 TUI 面板（默认）" },
   { value: "herd", description: "直接打开牧群 (Pods) 列表标签" },
   { value: "events", description: "直接打开告警与事件标签" },
@@ -58,6 +59,7 @@ function renderHelpText(): string {
   return [
     "🐄 /rancher — Rancher 像素牧场（严格只读）",
     "  /rancher                           打开像素牧场 TUI 面板（默认未配集群时自动进入内置模拟牧场）",
+    "  /rancher scope [namespace [pod]]    按命名空间或 Pod 定向排障（仅 TUI）",
     "  /rancher herd | events             直接进入「牧群」或「告警」视图",
     "  /rancher demo [on|off]             启用或退出内置 3 集群模拟牧场",
     "  /rancher connect <url> [--insecure]  交互输入 Token 并保存配置 (0600)，探测连通性",
