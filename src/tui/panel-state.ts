@@ -1,0 +1,311 @@
+/**
+ * State model for the `/rancher` Pixel Ranch interactive TUI panel.
+ */
+
+import { redactSecretText, sanitizeInline } from "../fs-atomic.js";
+import { type PaddockSlot, buildPaddockSlots } from "../pixel/ranch-scene.js";
+import type {
+  DataSourceMode,
+  K8sEventInfo,
+  NodeInfo,
+  PodInfo,
+  PodLogsResult,
+  RancherClusterSummary,
+  RanchSnapshot,
+} from "../types.js";
+
+export type PanelTab = "ranch" | "herd" | "events" | "connect";
+
+export type PanelInputMode = "none" | "filter_herd" | "edit_url" | "edit_token";
+
+export interface PodInspectorState {
+  readonly kind: "pod";
+  pod: PodInfo;
+  containerIndex: number;
+  view: "overview" | "logs";
+  previousLogs: boolean;
+  logsLoading: boolean;
+  logsError?: string;
+  logs: PodLogsResult | null;
+  logScroll: number;
+  logMaxScroll: number;
+}
+
+export interface NodeInspectorState {
+  readonly kind: "node";
+  node: NodeInfo;
+  pods: readonly PodInfo[];
+  podCursor: number;
+}
+
+export type InspectorState = PodInspectorState | NodeInspectorState;
+
+export interface NoticeMessage {
+  readonly text: string;
+  readonly tone: "info" | "success" | "warning" | "error";
+}
+
+const TAB_ORDER: readonly PanelTab[] = ["ranch", "herd", "events", "connect"];
+
+export class RanchPanelState {
+  tab: PanelTab;
+  mode: DataSourceMode;
+  configured: boolean;
+  serverUrl: string;
+  maskedToken: string;
+  tlsInsecure: boolean;
+  dockEnabled: boolean;
+
+  clusters: RancherClusterSummary[] = [];
+  selectedClusterId: string;
+  snapshot: RanchSnapshot | null = null;
+  loading = false;
+  error?: string;
+  notice: NoticeMessage | null = null;
+
+  // Pixel Ranch cursor & animation
+  selectedSlotIndex = 0;
+  selectedPodIndex = 0;
+  animTick = 0;
+  animPaused = false;
+
+  // Herd (Pods) tab
+  herdCursor = 0;
+  herdFilter = "";
+  herdAlertsOnly = false;
+  herdNamespace = "";
+
+  // Events tab
+  eventsCursor = 0;
+  eventsWarningsOnly = false;
+
+  // Connect tab
+  connectCursor = 0;
+
+  // Inspector sub-view
+  inspector: InspectorState | null = null;
+
+  // Inline text input
+  inputMode: PanelInputMode = "none";
+  inputBuffer = "";
+
+  // Pending AI diagnose prompt (returned when closing panel)
+  diagnosePrompt: string | null = null;
+
+  constructor(init: {
+    readonly tab?: PanelTab;
+    readonly mode: DataSourceMode;
+    readonly configured: boolean;
+    readonly serverUrl?: string;
+    readonly maskedToken?: string;
+    readonly tlsInsecure: boolean;
+    readonly dockEnabled: boolean;
+    readonly selectedClusterId?: string;
+  }) {
+    this.tab = init.tab ?? "ranch";
+    this.mode = init.mode;
+    this.configured = init.configured;
+    this.serverUrl = init.serverUrl ?? "";
+    this.maskedToken = init.maskedToken ?? "";
+    this.tlsInsecure = init.tlsInsecure;
+    this.dockEnabled = init.dockEnabled;
+    this.selectedClusterId = init.selectedClusterId ?? "";
+  }
+
+  setNotice(text: string, tone: NoticeMessage["tone"] = "info"): void {
+    this.notice = { text, tone };
+  }
+
+  cycleTab(delta: 1 | -1): void {
+    const idx = TAB_ORDER.indexOf(this.tab);
+    const next = (idx + delta + TAB_ORDER.length) % TAB_ORDER.length;
+    this.tab = TAB_ORDER[next]!;
+    this.inspector = null;
+  }
+
+  switchTab(next: PanelTab): void {
+    this.tab = next;
+    this.inspector = null;
+  }
+
+  get paddockSlots(): PaddockSlot[] {
+    return this.snapshot ? buildPaddockSlots(this.snapshot) : [];
+  }
+
+  get currentSlot(): PaddockSlot | null {
+    const slots = this.paddockSlots;
+    if (slots.length === 0) return null;
+    const idx = Math.max(0, Math.min(this.selectedSlotIndex, slots.length - 1));
+    return slots[idx] ?? null;
+  }
+
+  get currentPod(): PodInfo | null {
+    const slot = this.currentSlot;
+    if (!slot || slot.pods.length === 0) return null;
+    const idx = Math.max(0, Math.min(this.selectedPodIndex, slot.pods.length - 1));
+    return slot.pods[idx] ?? null;
+  }
+
+  /** Clamp every tab/inspector cursor and clear stale namespace filters after refresh or cluster switch. */
+  clampAllSelections(): void {
+    const slots = this.paddockSlots;
+    if (slots.length === 0) {
+      this.selectedSlotIndex = 0;
+      this.selectedPodIndex = 0;
+    } else {
+      this.selectedSlotIndex = Math.max(0, Math.min(this.selectedSlotIndex, slots.length - 1));
+      const slot = slots[this.selectedSlotIndex]!;
+      this.selectedPodIndex =
+        slot.pods.length === 0 ? 0 : Math.max(0, Math.min(this.selectedPodIndex, slot.pods.length - 1));
+    }
+
+    if (this.herdNamespace && this.snapshot) {
+      const exists = this.snapshot.namespaces.some((n) => n.name === this.herdNamespace);
+      if (!exists) this.herdNamespace = "";
+    }
+
+    const podsLen = this.filteredPods.length;
+    this.herdCursor = podsLen === 0 ? 0 : Math.max(0, Math.min(this.herdCursor, podsLen - 1));
+
+    const eventsLen = this.filteredEvents.length;
+    this.eventsCursor = eventsLen === 0 ? 0 : Math.max(0, Math.min(this.eventsCursor, eventsLen - 1));
+
+    const clustersLen = this.clusters.length;
+    this.connectCursor = clustersLen === 0 ? 0 : Math.max(0, Math.min(this.connectCursor, clustersLen - 1));
+
+    // Re-bind live inspector data if still present in fresh snapshot.
+    if (this.inspector && this.snapshot) {
+      if (this.inspector.kind === "pod") {
+        const target = this.inspector.pod;
+        const updated = this.snapshot.allPods.find(
+          (p) => p.namespace === target.namespace && p.name === target.name,
+        );
+        if (updated) {
+          this.inspector.pod = updated;
+          this.inspector.containerIndex = Math.max(
+            0,
+            Math.min(this.inspector.containerIndex, Math.max(0, updated.containers.length - 1)),
+          );
+        }
+      } else {
+        const targetName = this.inspector.node.name;
+        const freshPad = this.snapshot.paddocks.find((p) => p.node.name === targetName);
+        if (freshPad) {
+          this.inspector.node = freshPad.node;
+          this.inspector.pods = freshPad.pods;
+          this.inspector.podCursor =
+            freshPad.pods.length === 0
+              ? 0
+              : Math.max(0, Math.min(this.inspector.podCursor, freshPad.pods.length - 1));
+        }
+      }
+    }
+  }
+
+  movePaddock(delta: -1 | 1): void {
+    const slots = this.paddockSlots;
+    if (slots.length === 0) return;
+    this.selectedSlotIndex = (this.selectedSlotIndex + delta + slots.length) % slots.length;
+    this.selectedPodIndex = 0;
+    this.clampAllSelections();
+  }
+
+  moveAnimal(delta: -1 | 1): void {
+    const slot = this.currentSlot;
+    if (!slot || slot.pods.length === 0) return;
+    this.selectedPodIndex = (this.selectedPodIndex + delta + slot.pods.length) % slot.pods.length;
+  }
+
+  get filteredPods(): PodInfo[] {
+    const all = this.snapshot?.allPods ?? [];
+    const q = this.herdFilter.trim().toLowerCase();
+    return all.filter((p) => {
+      if (this.herdAlertsOnly && (p.health === "healthy" || p.health === "succeeded")) return false;
+      if (this.herdNamespace && p.namespace !== this.herdNamespace) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.namespace.toLowerCase().includes(q) ||
+        p.nodeName.toLowerCase().includes(q) ||
+        p.statusReason.toLowerCase().includes(q) ||
+        p.ownerName.toLowerCase().includes(q)
+      );
+    });
+  }
+
+  get filteredEvents(): K8sEventInfo[] {
+    const all = this.snapshot?.events ?? [];
+    return this.eventsWarningsOnly ? all.filter((e) => e.type === "Warning") : [...all];
+  }
+
+  cycleNamespaceFilter(): void {
+    const names = ["", ...(this.snapshot?.namespaces.map((n) => n.name) ?? [])];
+    const idx = names.indexOf(this.herdNamespace);
+    this.herdNamespace = names[(idx + 1) % names.length] ?? "";
+    this.herdCursor = 0;
+  }
+
+  openPodInspector(pod: PodInfo, initialView: "overview" | "logs" = "overview"): void {
+    this.inspector = {
+      kind: "pod",
+      pod,
+      containerIndex: 0,
+      view: initialView,
+      previousLogs: false,
+      logsLoading: false,
+      logs: null,
+      logScroll: Number.MAX_SAFE_INTEGER,
+      logMaxScroll: 0,
+    };
+  }
+
+  openNodeInspector(node: NodeInfo, pods: readonly PodInfo[]): void {
+    this.inspector = {
+      kind: "node",
+      node,
+      pods,
+      podCursor: 0,
+    };
+  }
+
+  buildDiagnosePrompt(knownSecrets: readonly (string | undefined)[] = []): string | null {
+    const snap = this.snapshot;
+    if (!snap) return null;
+    const clusterLabel = `${snap.cluster.name} (${snap.cluster.id}, mode=${snap.source})`;
+    const clean = (s: string) => sanitizeInline(redactSecretText(s, knownSecrets));
+
+    let raw: string;
+    if (this.inspector?.kind === "pod") {
+      const p = this.inspector.pod;
+      raw = `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 Pod ${p.namespace}/${p.name}（当前状态：${p.statusReason}，重启 ${p.restarts} 次，节点：${p.nodeName || "未调度"}）。请结合事件与容器日志给出根因分析和只读排查建议。`;
+    } else if (this.inspector?.kind === "node") {
+      const n = this.inspector.node;
+      raw = `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的节点 ${n.name}（状态：${n.status}，Pod 数：${n.podCount}）。请检查节点条件、压力指标、相关事件和受影响 Pod，并给出排查建议。`;
+    } else if (this.tab === "ranch") {
+      const pod = this.currentPod;
+      if (pod) {
+        raw = `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 Pod ${pod.namespace}/${pod.name}（状态：${pod.statusReason}，重启 ${pod.restarts} 次，所在节点：${pod.nodeName || "未调度"}）。请查相关事件与日志并分析根因。`;
+      } else if (this.currentSlot?.paddock) {
+        const slot = this.currentSlot;
+        const n = slot.paddock!.node;
+        raw = `请用只读 Rancher 工具帮我检查集群 ${clusterLabel} 中节点 ${n.name}（状态：${n.status}，CPU ${slot.cpuPercent}% / MEM ${slot.memPercent}%）的健康与事件。`;
+      } else {
+        raw = `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况，重点关注异常 Pod、节点压力与 Warning 事件，并给出排查优先级。`;
+      }
+    } else if (this.tab === "herd") {
+      const pod = this.filteredPods[this.herdCursor];
+      raw = pod
+        ? `请用只读 Rancher 工具帮我诊断集群 ${clusterLabel} 中的 Pod ${pod.namespace}/${pod.name}（状态：${pod.statusReason}，重启 ${pod.restarts} 次）。请结合事件和日志分析根因。`
+        : `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况。`;
+    } else if (this.tab === "events") {
+      const ev = this.filteredEvents[this.eventsCursor];
+      raw = ev
+        ? `请用只读 Rancher 工具帮我分析集群 ${clusterLabel} 的告警事件：${ev.type} ${ev.reason} on ${ev.involvedKind} ${ev.namespace}/${ev.involvedName}（${ev.message}）。`
+        : `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的告警事件。`;
+    } else {
+      raw = `请用只读 Rancher 工具帮我巡检集群 ${clusterLabel} 的整体健康状况，重点关注异常 Pod、节点压力与 Warning 事件，并给出排查优先级。`;
+    }
+
+    return clean(raw);
+  }
+}
