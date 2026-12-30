@@ -1,0 +1,204 @@
+name: Publish Package
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify build, tests, secret scan, and tarball without publishing to npm"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-pack:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      dry_run: ${{ steps.release.outputs.dry_run }}
+      dist_tag: ${{ steps.release.outputs.dist_tag }}
+      tarball_name: ${{ steps.pack_scan.outputs.tarball_name }}
+      tarball_sha256: ${{ steps.pack_scan.outputs.tarball_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Validate release ref, version, and dist-tag
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # Fail closed: workflow_dispatch defaults to dry_run unless explicitly "false".
+          DRY_RUN="true"
+          if [ "${EVENT_NAME}" = "push" ]; then
+            DRY_RUN="false"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" = "false" ]; then
+            DRY_RUN="false"
+          fi
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if ! [[ "$PKG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver version in package.json: $PKG_VER" >&2
+            exit 1
+          fi
+
+          if [ "$DRY_RUN" = "false" ]; then
+            if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+              echo "Refusing to publish from non-tag ref (${GITHUB_REF}). Push a v<version> tag or run workflow_dispatch with dry_run=true." >&2
+              exit 1
+            fi
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VER" != "$PKG_VER" ]; then
+              echo "Tag version ($TAG_VER) does not match package.json version ($PKG_VER)" >&2
+              exit 1
+            fi
+          fi
+
+          if [[ "$PKG_VER" == *-* ]]; then
+            echo "dist_tag=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "dist_tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build, typecheck, and test
+        run: pnpm run verify
+
+      - name: Pack tarball, validate manifest, and run gitleaks scan
+        id: pack_scan
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          GITLEAKS_TARBALL="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gitleaks.XXXXXX")"
+          PACK_DIR="${RUNNER_TEMP:-/tmp}/tea-rancher-release-pack"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+          rm -rf "${PACK_DIR}"
+          mkdir -p "${PACK_DIR}"
+
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GITLEAKS_TARBALL}" \
+            -o "${WORK_DIR}/${GITLEAKS_TARBALL}"
+          echo "${GITLEAKS_SHA256}  ${WORK_DIR}/${GITLEAKS_TARBALL}" | sha256sum -c -
+          tar -xzf "${WORK_DIR}/${GITLEAKS_TARBALL}" -C "${WORK_DIR}" gitleaks
+
+          "${WORK_DIR}/gitleaks" detect --source . --log-opts="--all" --redact --no-banner
+
+          PKG_TGZ="$(npm pack --pack-destination "${PACK_DIR}" --silent | tail -n 1)"
+          if ! [[ "${PKG_TGZ}" =~ ^futuretea-tea-rancher-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.tgz$ ]]; then
+            echo "Unexpected tarball filename: ${PKG_TGZ}" >&2
+            exit 1
+          fi
+          TARBALL_PATH="${PACK_DIR}/${PKG_TGZ}"
+          TARBALL_LIST="$(tar -tzf "${TARBALL_PATH}")"
+          echo "${TARBALL_LIST}" | grep -qx "package/dist/index.js"
+          echo "${TARBALL_LIST}" | grep -qx "package/dist/index.d.ts"
+          echo "${TARBALL_LIST}" | grep -qx "package/skills/rancher/SKILL.md"
+          echo "${TARBALL_LIST}" | grep -qx "package/package.json"
+          echo "${TARBALL_LIST}" | grep -qx "package/README.md"
+          echo "${TARBALL_LIST}" | grep -qx "package/README.zh-CN.md"
+          echo "${TARBALL_LIST}" | grep -qx "package/LICENSE"
+          UNEXPECTED="$(echo "${TARBALL_LIST}" | grep -vE '^package/(dist/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(js|d\.ts)|skills/rancher/SKILL\.md|package\.json|README\.md|README\.zh-CN\.md|LICENSE)$' || true)"
+          if [ -n "${UNEXPECTED}" ]; then
+            echo "Unexpected files found in package tarball:" >&2
+            echo "${UNEXPECTED}" >&2
+            exit 1
+          fi
+
+          mkdir -p "${WORK_DIR}/unpacked"
+          tar -xzf "${TARBALL_PATH}" -C "${WORK_DIR}/unpacked"
+          "${WORK_DIR}/gitleaks" dir "${WORK_DIR}/unpacked/package" --redact --no-banner
+
+          TARBALL_SHA256="$(sha256sum "${TARBALL_PATH}" | awk '{print $1}')"
+          echo "tarball_name=${PKG_TGZ}" >> "$GITHUB_OUTPUT"
+          echo "tarball_sha256=${TARBALL_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified release tarball
+        if: steps.release.outputs.dry_run == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball
+          path: ${{ runner.temp }}/tea-rancher-release-pack/${{ steps.pack_scan.outputs.tarball_name }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Clean up release pack directory
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}/tea-rancher-release-pack"
+
+  publish:
+    needs: verify-pack
+    if: needs.verify-pack.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    # Isolated publish job: no repo checkout, no devDependencies, only publishes the verified tarball.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download verified release tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+          path: ${{ runner.temp }}/tea-rancher-publish
+
+      - name: Verify tarball integrity and publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ needs.verify-pack.outputs.dist_tag }}
+          TARBALL_NAME: ${{ needs.verify-pack.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.verify-pack.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${TARBALL_NAME}" =~ ^futuretea-tea-rancher-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.tgz$ ]]; then
+            echo "Invalid tarball name: ${TARBALL_NAME}" >&2
+            exit 1
+          fi
+          if [ "${NPM_DIST_TAG}" != "latest" ] && [ "${NPM_DIST_TAG}" != "next" ]; then
+            echo "Invalid npm dist-tag: ${NPM_DIST_TAG}" >&2
+            exit 1
+          fi
+          TARBALL_PATH="${RUNNER_TEMP}/tea-rancher-publish/${TARBALL_NAME}"
+          if [ ! -f "${TARBALL_PATH}" ]; then
+            echo "Missing verified package tarball at ${TARBALL_PATH}" >&2
+            exit 1
+          fi
+          echo "${TARBALL_SHA256}  ${TARBALL_PATH}" | sha256sum -c -
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            NPMRC_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/npmrc.XXXXXX")"
+            trap 'rm -f "$NPMRC_FILE"' EXIT
+            chmod 600 "$NPMRC_FILE"
+            printf '//registry.npmjs.org/:_authToken=%s\n' "${NODE_AUTH_TOKEN}" > "$NPMRC_FILE"
+            NPM_CONFIG_USERCONFIG="$NPMRC_FILE" npm publish "${TARBALL_PATH}" --access public --provenance --tag "${NPM_DIST_TAG}" --ignore-scripts
+          else
+            # Uses npm Trusted Publishing (OIDC via id-token: write on Node 24 / npm 11+).
+            npm publish "${TARBALL_PATH}" --access public --provenance --tag "${NPM_DIST_TAG}" --ignore-scripts
+          fi
+
+      - name: Clean up publish directory
+        if: always()
+        run: rm -rf "${RUNNER_TEMP:-/tmp}/tea-rancher-publish"

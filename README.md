@@ -30,12 +30,18 @@ Turns your Rancher clusters into a live UTF-8 half-block (`▀▄█`) 24-bit Tr
 ## Install in Tea / Pi
 
 ```bash
-# From local checkout
+# Install from npm into Tea (~/.tea, never touches ~/.pi/agent)
+tea install npm:@futuretea/tea-rancher
+
+# Or into standalone Pi
+pi install npm:@futuretea/tea-rancher
+```
+
+To install from a local checkout instead:
+
+```bash
 pnpm install && pnpm build
 tea install .
-
-# Or from npm once published
-tea install npm:@futuretea/tea-rancher
 ```
 
 ## Quick Start
@@ -45,12 +51,13 @@ tea install npm:@futuretea/tea-rancher
 3. Connect to your real Rancher server anytime:
 
 ```bash
-# Interactive inside Tea
-/rancher connect https://rancher.example.com token-xxxxx:yyyyy [--insecure]
+# Interactive inside Tea (prompts for token securely without saving it in command history)
+/rancher connect https://rancher.example.com [--insecure]
 
-# Or via environment variables
+# Or via environment variables (prefer TEA_RANCHER_TOKEN_FILE for file-backed secrets)
 export TEA_RANCHER_URL="https://rancher.example.com"
-export TEA_RANCHER_TOKEN="token-xxxxx:yyyyy"
+export TEA_RANCHER_TOKEN_FILE="/path/to/rancher-token"
+# Or: export TEA_RANCHER_TOKEN="token-xxxxx:yyyyy"
 # Optional: TEA_RANCHER_TLS_INSECURE=true
 ```
 

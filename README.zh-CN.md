@@ -30,6 +30,16 @@
 ## 安装与体验
 
 ```bash
+# 从 npm 安装到 Tea（写入 ~/.tea，不改动 ~/.pi/agent）
+tea install npm:@futuretea/tea-rancher
+
+# 或安装到独立版 Pi
+pi install npm:@futuretea/tea-rancher
+```
+
+如需从本地源码目录安装：
+
+```bash
 pnpm install && pnpm build
 tea install .
 ```
@@ -41,7 +51,7 @@ tea install .
 - `v` 切换 **☀ 晴昼 / 🌇 晚霞 / 🌙 萤火夜空** 光影微特效（晴天蝴蝶、夜间萤火虫、雷雨斜雨与闪电），`?` 展开完整牧场图鉴
 - `1`–`4` 快速切标签，`w` 在「牧群」页切换 Pods / Workloads，`[ / ]` 或点击顶栏切换集群
 - `a` 一键把当前选中的异常 Pod/节点/工作负载/事件交给 Tea Agent 自动做只读根因诊断
-- `/rancher connect https://rancher.example.com <token> [--insecure]` 接入真实 Rancher
+- `/rancher connect https://rancher.example.com [--insecure]` 交互式输入 Token 接入真实 Rancher（避免 Token 留在命令历史中；也支持通过 `TEA_RANCHER_URL` + `TEA_RANCHER_TOKEN_FILE` / `TEA_RANCHER_TOKEN` 环境变量配置）
 - `/rancher dock on` 在输入框下方挂载单行迷你牧场实时状态条（左键点击随时巡场）
 
 ## 开发与验证
