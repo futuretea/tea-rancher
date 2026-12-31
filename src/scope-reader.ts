@@ -14,6 +14,8 @@ export interface ScopeRow {
   nodeName: string;
   health?: PodInfo["health"];
   restarts: number;
+  ready?: string;
+  age?: string;
 }
 
 export interface ScopePod {
@@ -38,12 +40,14 @@ export function denied(error: unknown): boolean {
 }
 
 // Never surface API error bodies (which can include request URLs and cursors).
-export function scopeFailure(error: unknown): string {
+// Optional `context` must only carry static client verbs and validated resource names.
+export function scopeFailure(error: unknown, context?: string): string {
   if (error instanceof ScopeError) return error.message;
   if (!(error instanceof RancherApiError)) return "读取失败";
+  const ctx = context ? `（${sanitizeInline(context)}）` : "";
   switch (error.status) {
-    case 401: return "401 认证失败";
-    case 403: return "403 无权限";
+    case 401: return `401 认证失败${ctx}`;
+    case 403: return `403 无权限${ctx}`;
     case 404: return "404 目标或接口不可用";
     case 410: return "410 分页已过期";
     case 413: return "413 响应过大";
@@ -69,8 +73,8 @@ function uidOf(meta: Record<string, unknown>): string {
 }
 
 function podRow(p: PodInfo, uid: string): ScopeRow {
-  const { name, statusReason, nodeName, health, restarts } = p;
-  return { uid, name, statusReason, nodeName, health, restarts };
+  const { name, statusReason, nodeName, health, restarts, readyContainers, totalContainers, age } = p;
+  return { uid, name, statusReason, nodeName, health, restarts, ready: `${readyContainers}/${totalContainers}`, age };
 }
 
 function nsRow(name: string, uid: string, phase: string): ScopeRow {

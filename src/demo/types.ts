@@ -27,6 +27,10 @@ export function isoAgo(nowMs: number, minutesAgo: number): string {
   return new Date(nowMs - minutesAgo * 60_000).toISOString();
 }
 
+export function isoAgoSec(nowMs: number, secondsAgo: number): string {
+  return new Date(nowMs - secondsAgo * 1_000).toISOString();
+}
+
 export function jitter(base: number, pct: number, seed: number): number {
   const wave = Math.sin(seed * 0.7) * pct;
   return Math.max(0, Math.round(base * (1 + wave)));

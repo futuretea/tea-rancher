@@ -17,6 +17,7 @@ export interface RanchCommandRuntime {
   readonly agentDir: string;
   readonly env: NodeJS.ProcessEnv;
   readonly syncToolsActive: (activateForSession?: boolean) => void;
+  readonly getToolsActive?: () => boolean;
   readonly openPanel: (ctx: ExtensionCommandContext, initialTab: PanelTab, initialClusterId?: string) => Promise<boolean>;
 }
 
@@ -128,18 +129,32 @@ export async function dispatchRancherCommand(
   if (sub === "status") {
     const cfg = runtime.service.getResolvedConfig();
     const mode = runtime.service.getEffectiveMode();
+    const modeText =
+      mode === "live"
+        ? "LIVE（直连）"
+        : cfg.demoMode || cfg.configured
+          ? "DEMO（强制模拟）"
+          : "DEMO（未配置自动回退）";
     const dock = runtime.poller.getState().active ? "on" : "off";
     const cred = cfg.token
       ? maskToken(cfg.token)
       : cfg.accessKey
         ? `${sanitizeInline(cfg.accessKey)}:***`
         : "(none)";
+    const tlsText = `${cfg.tlsInsecure ? "跳过" : "严格"}${cfg.tlsFromEnv ? "（环境变量）" : ""}`;
+    const toolsActive = runtime.getToolsActive
+      ? runtime.getToolsActive()
+      : Boolean(cfg.configured || cfg.demoMode);
+    const toolsText = toolsActive
+      ? "已激活 (rancher_overview / rancher_inspect / rancher_logs)"
+      : "静默（运行 /rancher、/rancher demo on 或 /rancher connect 后激活）";
     notify(
       ctx,
       [
         `🐄 Tea Rancher 状态（严格只读 GET）`,
-        `模式: ${mode.toUpperCase()}  |  认证来源: ${cfg.authSource}  |  底部牧场条: ${dock}`,
-        `Server: ${cfg.serverUrl ?? "(未配置)"}  |  凭证: ${cred}  |  TLS校验: ${cfg.tlsInsecure ? "跳过" : "严格"}`,
+        `模式: ${modeText}  |  认证来源: ${cfg.authSource}  |  底部牧场条: ${dock}`,
+        `Server: ${cfg.serverUrl ?? "(未配置)"}  |  凭证: ${cred}  |  TLS校验: ${tlsText}`,
+        `AI 只读工具: ${toolsText}`,
         `默认集群: ${sanitizeInline(cfg.defaultClusterId ?? "(自动)")}  |  配置文件: ${cfg.configPath}`,
         ...(cfg.warning ? [`警告: ${sanitizeInline(cfg.warning)}`] : []),
       ].join("\n"),
@@ -154,12 +169,18 @@ export async function dispatchRancherCommand(
       runtime.service.setSessionMode(null);
       await writeTeaRancherConfig(runtime.agentDir, { demoMode: false }, runtime.env);
       runtime.syncToolsActive(false);
+      const cfg = runtime.service.getResolvedConfig();
       if (runtime.poller.getState().active) {
-        const cfg = runtime.service.getResolvedConfig();
         if (cfg.configured) runtime.poller.start(cfg.defaultClusterId);
         else runtime.poller.stop();
       }
-      notify(ctx, "已关闭强制 Demo 模拟牧场模式。", "info");
+      notify(
+        ctx,
+        cfg.configured
+          ? "已关闭强制 Demo 模拟牧场模式，已恢复 Live Rancher 直连。"
+          : "已关闭强制 Demo 模式；由于尚未配置 Live Rancher，运行 /rancher 仍将自动回退到内置 Demo 模拟牧场（可运行 /rancher connect <url> 接入真实集群）。",
+        "info",
+      );
       return;
     }
     runtime.service.setSessionMode("demo");
@@ -202,7 +223,11 @@ export async function dispatchRancherCommand(
       token = entered?.trim() || undefined;
     }
     if (!token) {
-      notify(ctx, "未提供 Token。推荐用法: /rancher connect https://rancher.example.com [--insecure]（随后交互输入 Token）", "warning");
+      notify(
+        ctx,
+        "未提供 Token，原有配置未修改。推荐用法: /rancher connect https://rancher.example.com [--insecure]（随后交互输入 Token），或设置环境变量 TEA_RANCHER_TOKEN_FILE / TEA_RANCHER_TOKEN。",
+        "warning",
+      );
       return;
     }
 
@@ -257,7 +282,8 @@ export async function dispatchRancherCommand(
   if (sub === "clusters") {
     try {
       const { mode, clusters } = await runtime.service.listClusters({ force: true });
-      notify(ctx, formatClustersList(mode, clusters), "info");
+      const defaultClusterId = runtime.service.getResolvedConfig().defaultClusterId ?? clusters[0]?.id;
+      notify(ctx, formatClustersList(mode, clusters, { defaultClusterId }), "info");
     } catch (err) {
       notify(ctx, `获取集群失败: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
@@ -274,7 +300,11 @@ export async function dispatchRancherCommand(
       const { clusters } = await runtime.service.listClusters({ force: true });
       const found = clusters.find((c) => c.id === target || c.name === target);
       if (!found) {
-        notify(ctx, `未找到集群 "${sanitizeInline(target)}"。可用集群: ${clusters.map((c) => c.id).join(", ")}`, "error");
+        notify(
+          ctx,
+          `未找到集群 "${sanitizeInline(target)}"。可用集群: ${clusters.map((c) => `${c.name} (${c.id})`).join(", ")}`,
+          "error",
+        );
         return;
       }
       await writeTeaRancherConfig(runtime.agentDir, { defaultClusterId: found.id }, runtime.env);

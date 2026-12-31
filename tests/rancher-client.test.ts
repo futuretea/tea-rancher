@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatClustersList, formatPodDetail } from "../src/formatters.js";
 import { RanchService } from "../src/ranch-service.js";
 import { RancherClient, normalizeEvent, normalizePod } from "../src/rancher-client.js";
 import { type HttpGetRequest, RancherHttpClient, normalizeRequestHostname } from "../src/rancher-http.js";
@@ -263,5 +264,76 @@ describe("RancherHttpClient & RancherClient (strictly read-only)", () => {
     const logRes = await svc.getPodLogs({ clusterId: "c-1", namespace: "default", podName: "web-1" });
     expect(logRes.lines).toEqual(["hello log"]);
     expect(calledUrls.some((u) => u.includes("/api/v1/nodes"))).toBe(false);
+  });
+
+  it("extracts container limits without conflating unset limits, deduplicates HighRestarts, and formats default clusters", async () => {
+    const nowMs = Date.parse("2026-12-29T12:00:00Z");
+    const withLimits = normalizePod(
+      {
+        metadata: { name: "api-1", namespace: "shop", creationTimestamp: "2026-12-29T11:00:00Z" },
+        spec: {
+          nodeName: "n1",
+          containers: [
+            { name: "app", image: "app:1", resources: { requests: { cpu: "250m", memory: "256Mi" }, limits: { cpu: "1", memory: "512Mi" } } },
+            { name: "sidecar", image: "envoy:1", resources: { requests: { cpu: "50m", memory: "64Mi" }, limits: { cpu: "200m", memory: "128Mi" } } },
+          ],
+        },
+        status: {
+          phase: "Running",
+          containerStatuses: [
+            { name: "app", image: "app:1", ready: true, restartCount: 5, state: { running: {} } },
+            { name: "sidecar", image: "envoy:1", ready: true, restartCount: 0, state: { running: {} } },
+          ],
+        },
+      },
+      nowMs,
+    );
+    expect(withLimits.cpuLimitMillis).toBe(1200);
+    expect(withLimits.memLimitBytes).toBe(640 * 1024 * 1024);
+    expect(withLimits.statusReason).toBe("HighRestarts");
+    expect(formatPodDetail(withLimits, [])).toContain("lim=1.2");
+    expect(formatPodDetail(withLimits, [])).toContain("lim=640Mi");
+
+    const withoutLimits = normalizePod(
+      {
+        metadata: { name: "bare-1", namespace: "shop", creationTimestamp: "2026-12-29T11:00:00Z" },
+        spec: { nodeName: "n1", containers: [{ name: "app", image: "app:1", resources: { requests: { cpu: "100m" } } }] },
+        status: { phase: "Running", containerStatuses: [{ name: "app", image: "app:1", ready: true, restartCount: 0, state: { running: {} } }] },
+      },
+      nowMs,
+    );
+    expect(withoutLimits.cpuLimitMillis).toBeUndefined();
+    expect(withoutLimits.memLimitBytes).toBeUndefined();
+
+    const demoSvc = new RanchService({
+      agentDir: "/tmp/nonexistent-demo-realism",
+      env: { TEA_RANCHER_DEMO: "1" },
+      now: () => nowMs,
+    });
+    const { clusters } = await demoSvc.listClusters();
+    const clusterText = formatClustersList("demo", clusters, { defaultClusterId: "demo-staging" });
+    expect(clusterText).toContain("sunny-pasture (id=demo-staging) [默认]");
+
+    const snap = await demoSvc.getSnapshot("demo-prod");
+    const worker = snap.allPods.find((p) => p.name === "payment-worker-7c9d8f-x4k2p")!;
+    expect(worker.cpuUsageMillis).toBeUndefined();
+    expect(worker.memUsageBytes).toBeUndefined();
+    expect(worker.memLimitBytes).toBe(512 * 1024 * 1024);
+    expect(worker.cpuLimitMillis).toBeGreaterThan(0);
+
+    const indexer = snap.allPods.find((p) => p.name === "search-indexer-5f8a2-r1t9k")!;
+    expect(indexer.statusReason).toBe("HighRestarts");
+
+    const workerLogs = await demoSvc.getPodLogs({
+      clusterId: "demo-prod",
+      namespace: "shop",
+      podName: "payment-worker-7c9d8f-x4k2p",
+    });
+    expect(workerLogs.lines.join("\n")).not.toContain("SIGKILL");
+    expect(workerLogs.lines.join("\n")).toContain("OOMKilled");
+    const timestamps = workerLogs.lines.map((line) => Date.parse(line.split(" ")[0]!));
+    for (let i = 1; i < timestamps.length; i += 1) {
+      expect(timestamps[i]!).toBeGreaterThan(timestamps[i - 1]!);
+    }
   });
 });

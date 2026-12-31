@@ -12,7 +12,7 @@ export function renderPodLogs(
 ): string[] {
   const container = inspector.pod.containers[inspector.containerIndex];
   const name = container ? (container.isInit ? "init:" : "") + cleanName(container.name) : "(default)";
-  const mode = inspector.previousLogs ? theme.fg("warning", "前次日志") : "容器日志";
+  const mode = inspector.previousLogs ? theme.fg("warning", "前次日志") : theme.fg("accent", "当前日志");
   const position = inspector.pod.containers.length > 1 ? ` #${inspector.containerIndex + 1}` : "";
   const title = `  ${mode}${position}: ${theme.bold(name)}`;
   if (inspector.logsLoading) return [title, theme.fg("muted", "  正在拉取只读容器日志…")];
@@ -35,11 +35,19 @@ export function renderPodLogs(
   const start = atTail ? inspector.logMaxScroll : Math.min(inspector.logScroll, inspector.logMaxScroll);
   inspector.logScroll = start;
   const end = Math.min(start + cap, wrapped.length);
-  const progress = wrapped.length > cap ? `↑↓ ${start + 1}-${end}/${wrapped.length}` : `${logs?.lines.length ?? 0} 行`;
+  const range = `${start + 1}-${end}/${wrapped.length}`;
+  const wideProgress = wrapped.length > cap ? `↑↓/PgUpDn ${range}` : `${logs?.lines.length ?? 0} 行`;
+  const compactProgress = wrapped.length > cap ? `↑↓ ${range}` : `${logs?.lines.length ?? 0} 行`;
   const warning = logs?.truncated ? theme.fg("warning", "已截断") : "";
-  const fullStatus = warning ? `${warning} ${progress}` : progress;
-  const status = visibleWidth(title) + visibleWidth(fullStatus) + 2 <= width
-    ? fullStatus : warning || (wrapped.length > cap ? "↑↓" : "");
+  const fullWide = warning ? `${warning} ${wideProgress}` : wideProgress;
+  const fullCompact = warning ? `${warning} ${compactProgress}` : compactProgress;
+  const titleW = visibleWidth(title);
+  const status =
+    titleW + visibleWidth(fullWide) + 2 <= width
+      ? fullWide
+      : titleW + visibleWidth(fullCompact) + 2 <= width
+        ? fullCompact
+        : warning || (wrapped.length > cap ? "↑↓" : "");
   const lines = [alignRow(title, warning ? status : theme.fg("dim", status), width)];
   if (!wrapped.length) lines.push(theme.fg("dim", "  暂无日志输出 · r 刷新"));
   for (const { text, tone, continuation } of wrapped.slice(start, end)) {

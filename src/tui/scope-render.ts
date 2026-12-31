@@ -1,3 +1,4 @@
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { formatCpuMillis, formatMemoryBytes } from "../k8s-quantities.js";
 import type { ScopeReader } from "../scope-reader.js";
 import { animalBadge, healthColor } from "./panel-render-views.js";
@@ -6,7 +7,7 @@ import type { Detail, Directory } from "./scope-panel.js";
 import { alignRow, computeWindow, fitLine, type NormalizedTheme, wrapLine } from "./ui-kit.js";
 
 function time(at?: number): string {
-  return at === undefined ? "" : new Date(at).toTimeString().slice(0, 8);
+  return at === undefined ? "" : `${new Date(at).toISOString().slice(11, 19)}Z`;
 }
 
 function directory(reader: ScopeReader, page: Directory, width: number, available: number, theme: NormalizedTheme) {
@@ -15,9 +16,15 @@ function directory(reader: ScopeReader, page: Directory, width: number, availabl
   const status = page.loading ? `已读 ${count} · 加载中` : page.error ? `已读 ${count} · 未完成` : `共 ${count}`;
   const filter = page.editing ? `/${page.query}▏` : [page.alerts && "仅异常", page.query && `/${page.query}`].filter(Boolean).join(" ");
   const lines = [alignRow(theme.fg(page.error ? "warning" : "muted", status), time(page.readAt), width)];
-  if (page.error) lines.push(theme.fg("error", page.error + (page.error.startsWith("413") ? " · 可直接指定 Pod" : "")));
+  if (page.error) {
+    const errText = page.error + (page.error.startsWith("413") ? " · 可直接指定 Pod" : "");
+    lines.push(...wrapLine(errText, width).slice(0, 2).map((l) => theme.fg("error", l)));
+  }
   if (page.error?.startsWith("403")) {
-    lines.push(page.ns ? "可用 /rancher scope <namespace> <pod>" : "可用 /rancher scope <namespace>");
+    const hint = page.ns
+      ? `可用 /rancher scope ${reader.clean(page.ns)} <pod>`
+      : "可用 /rancher scope <namespace>";
+    lines.push(...wrapLine(hint, width).slice(0, 3));
   }
   if (filter) lines.push(alignRow(reader.clean(filter), `匹配 ${rows.length}`, width));
   if (page.anchor && !selected && !page.loading && !page.error) lines.push(theme.fg("warning", "原对象已不在列表 · ↑↓ 重新选择"));
@@ -31,7 +38,15 @@ function directory(reader: ScopeReader, page: Directory, width: number, availabl
     const mark = focus ? theme.fg("accent", "▸ ") : "  ";
     const name = reader.clean(row.name);
     const label = mark + (focus ? theme.bold(theme.fg("accent", name)) : name);
-    const info = width >= 74 && page.ns ? `  ↻ ${row.restarts}  ${fitLine(reader.clean(row.nodeName), 24)}` : "";
+    let info = "";
+    if (page.ns && width >= 90) {
+      const ready = row.ready ? `  ${row.ready}` : "";
+      const age = row.age ? `  ${row.age}` : "";
+      info = `${ready}  ↻ ${row.restarts}${age}  ${fitLine(reader.clean(row.nodeName), 22)}`;
+    } else if (page.ns && width >= 74) {
+      const ready = row.ready ? `  ${row.ready}` : "";
+      info = `${ready}  ↻ ${row.restarts}  ${fitLine(reader.clean(row.nodeName), 20)}`;
+    }
     const tone = row.health ? healthColor(row.health) : "muted";
     const state = theme.fg(tone, fitLine(reader.clean(row.statusReason), Math.floor(width / 2)));
     lines.push(alignRow(label, state + info, width));
@@ -48,15 +63,23 @@ function overview(reader: ScopeReader, page: Detail, width: number, available: n
   const add = (s: string) => lines.push(...wrapLine(reader.clean(s), width));
   add(pod.name);
   lines.push(alignRow(`${animalBadge(pod)} ${theme.fg(healthColor(pod.health), reader.clean(pod.statusReason))}  ↻ ${pod.restarts}`, time(readAt), width));
-  add(c ? `容器 ${inspector.containerIndex + 1}/${pod.containers.length}  ${c.isInit ? "init:" : ""}${c.name} · ${c.state}` : "无可选容器，无法读取日志");
+  if (c) {
+    const pos = pod.containers.length > 1 ? ` ${inspector.containerIndex + 1}/${pod.containers.length}` : "";
+    const readyText = `${c.ready ? "就绪" : "未就绪"} · ${pod.readyContainers}/${pod.totalContainers} Ready`;
+    add(`容器${pos}  ${c.isInit ? "init:" : ""}${c.name} · ${c.state} (${readyText})`);
+    if (c.image) add(`镜像  ${c.image}`);
+  } else {
+    add("无可选容器，无法读取日志");
+  }
   if (c?.state === "terminated" && c.reason) add(`终止原因  ${c.reason}`);
   if (c?.lastStateReason) add(`上次终止  ${c.lastStateReason}`);
-  add(`节点  ${pod.nodeName || "未调度"}`);
+  add(`位置  命名空间 ${pod.namespace} · 节点 ${pod.nodeName || "未调度"} · IP ${pod.podIP || "-"} · 存活 ${pod.age}`);
   if (chain?.verified.length) add(`已核实  ${chain.verified.join(" → ")}`);
-  if (chain?.reference) add(`仅引用  ${chain.reference}`);
+  if (chain?.reference) add(`未核实引用  ${chain.reference}`);
   if (!chain || chain.note) add(`归属  ${chain?.note ?? "加载中"}`);
-  add(`申请量  ${formatCpuMillis(pod.cpuRequestMillis)} CPU · ${formatMemoryBytes(pod.memRequestBytes)}`);
-  add(`命名空间  ${pod.namespace}`);
+  const cpuLim = pod.cpuLimitMillis !== undefined ? ` / lim ${formatCpuMillis(pod.cpuLimitMillis)}` : "";
+  const memLim = pod.memLimitBytes !== undefined ? ` / lim ${formatMemoryBytes(pod.memLimitBytes)}` : "";
+  add(`资源  CPU req ${formatCpuMillis(pod.cpuRequestMillis)}${cpuLim} · MEM req ${formatMemoryBytes(pod.memRequestBytes)}${memLim}`);
   if (reader.mode === "live") add(`UID  ${uid}`);
   if (!events) add("事件  加载中");
   else {
@@ -77,26 +100,56 @@ function overview(reader: ScopeReader, page: Detail, width: number, available: n
 function evidenceState(page: Detail) {
   if (!page.chain || !page.events) return "证据加载中";
   if (page.events.error) return "事件未完成 · " + page.events.error;
-  if (page.chain.reference || page.events.skipped) return "部分未核实";
+  if (page.chain.reference || page.events.skipped) return "部分证据未核实";
   return "事件 " + page.events.total + " · 警告 " + page.events.warnings;
 }
 
-function shortcuts(page?: Directory, detail?: Detail): string {
-  if (detail?.inspector?.view === "logs") return "↑↓浏览 c 容器 p 前次/当前 a 交给 AI";
-  if (detail) return detail.data ? "↑↓ 浏览  c 容器  g 日志  a 交给 AI" : "";
+function shortcuts(page?: Directory, detail?: Detail, width = 80): string {
+  const multi = (detail?.inspector?.pod.containers.length ?? 0) > 1;
+  const sep = width < 48 ? "·" : " · ";
+  if (detail?.inspector?.view === "logs") {
+    return (width < 48
+      ? ["↑↓滚", multi ? "c容器" : "", "p前/当前", "a交AI"]
+      : ["↑↓ 滚动", multi ? "c 容器" : "", "p 前次/当前", "a 交给 AI"]
+    ).filter(Boolean).join(sep);
+  }
+  if (detail) {
+    if (!detail.data) return "";
+    return (width < 48
+      ? ["↑↓滚", multi ? "c容器" : "", "g日志", "p前次", "a交AI"]
+      : ["↑↓ 滚动", multi ? "c 容器" : "", "g 日志", "p 前次", "a 交给 AI"]
+    ).filter(Boolean).join(sep);
+  }
   if (!page) return "";
-  if (page.editing) return "Enter 确认  Esc 撤销  Ctrl+U 清空";
-  return page.ns ? "↑↓选 / 搜索 f 异常 Enter 详情 g 日志" : "↑↓ 选择  / 搜索  Enter 查看 Pod";
+  if (page.editing) return ["Enter 确认", "Esc 撤销", "Ctrl+U 清空"].join(sep);
+  if (page.error && page.rows.length === 0) return "";
+  if (page.ns) {
+    return width < 48
+      ? "↑↓选·/搜·f异常·Enter详情·g 日志"
+      : "↑↓ 选 · / 搜索 · f 异常 · Enter 详情 · g 日志";
+  }
+  return ["↑↓ 选择", "/ 搜索", "Enter 查看 Pod"].join(sep);
+}
+
+function formatClusterLabel(reader: ScopeReader, modeWidth: number, titleWidth: number, width: number): string {
+  const id = reader.clean(reader.cluster?.id ?? "…");
+  const name = reader.cluster?.name ? reader.clean(reader.cluster.name) : "";
+  if (!name || name === id) return id;
+  const full = `${name} (${id})`;
+  return modeWidth + 2 + visibleWidth(full) + 2 + titleWidth <= width ? full : id;
 }
 
 export function renderScope(reader: ScopeReader, page: Directory | undefined, detail: Detail | undefined,
-                            failure: string | undefined, args: string[], width: number, height: number, theme: NormalizedTheme) {
+                            failure: string | undefined, args: string[], width: number, height: number,
+                            theme: NormalizedTheme, hasParent = false) {
   const ns = detail?.ns ?? page?.ns ?? args[0];
   const logs = detail?.inspector?.view === "logs";
   const title = logs ? "日志" : detail ? "Pod 详情" : page?.ns ? "Pods" : page ? "命名空间" : "连接";
-  const mode = reader.mode === "demo" ? `DEMO 示例范围${reader.demoDefaulted ? " · 默认未匹配" : ""}` : "LIVE";
-  const cluster = reader.clean(reader.cluster?.id ?? "…");
-  const lines = [alignRow(theme.bold(theme.fg("accent", `${mode}  ${cluster}`)), title, width)];
+  const isLive = reader.mode === "live";
+  const modeRaw = isLive ? "LIVE·RO" : `DEMO 示例范围${reader.demoDefaulted ? " · 默认未匹配" : ""}`;
+  const modeStyled = theme.bold(theme.fg(isLive ? "success" : "accent", modeRaw));
+  const cluster = formatClusterLabel(reader, visibleWidth(modeRaw), visibleWidth(title), width);
+  const lines = [alignRow(`${modeStyled}  ${theme.bold(cluster)}`, title, width)];
   if (ns) {
     const scope = reader.clean(logs ? ns + " / " + detail!.name : ns);
     const progress = detail?.data && !logs ? evidenceState(detail) : "";
@@ -112,7 +165,14 @@ export function renderScope(reader: ScopeReader, page: Directory | undefined, de
   lines.push(...content.slice(0, available));
   while (lines.length < available + (ns ? 2 : 1)) lines.push("");
   const more = logs ? time(detail?.logAt) : detail?.maxScroll ? `${detail.scroll + 1}/${detail.maxScroll + 1}` : "";
-  lines.push(theme.fg("accent", shortcuts(page, detail)));
-  lines.push(alignRow(page?.editing && !detail ? "Ctrl+C 退出" : "Esc 返回  r 刷新  Ctrl+C 退出", more, width));
+  lines.push(theme.fg("accent", shortcuts(page, detail, width)));
+  const escLabel = logs ? "Esc 回详情" : hasParent ? "Esc 返回" : "Esc 关闭";
+  const refreshLabel = page?.error && !detail ? "r 重试" : "r 刷新";
+  const bottomLeft = page?.editing && !detail
+    ? "Ctrl+C 退出"
+    : width < 52
+      ? `${escLabel} · ${refreshLabel}`
+      : `${escLabel} · ${refreshLabel} · Ctrl+C 退出`;
+  lines.push(alignRow(bottomLeft, more, width));
   return lines.slice(0, height).map((l) => fitLine(l, width));
 }

@@ -64,6 +64,7 @@ export interface Detail {
   chain?: Chain;
   events?: Events;
   error?: string;
+  logsShortError?: string;
   logAt?: number;
   scroll: number;
   maxScroll: number;
@@ -158,7 +159,7 @@ class ScopePanel {
     } catch (err) {
       if (!this.active(signal)) return;
       page.loading = false;
-      page.error = scopeFailure(err);
+      page.error = scopeFailure(err, page.ns ? `list pods · ${page.ns}` : "list namespaces");
       if (denied(err)) {
         page.rows = [];
         page.anchor = undefined;
@@ -198,7 +199,7 @@ class ScopePanel {
       if (logs) void this.logs(page);
     } catch (err) {
       if (!this.active(signal)) return;
-      page.error = scopeFailure(err);
+      page.error = scopeFailure(err, `get pod · ${ns}/${name}`);
       if (page.error.startsWith("404") || err instanceof IdentityError) {
         page.error += this.path.length ? " · 返回重选" : " · 请重新打开";
       }
@@ -214,6 +215,7 @@ class ScopePanel {
     this.logRound = new AbortController();
     const { signal } = this.logRound;
     page.logAt = undefined;
+    page.logsShortError = undefined;
     inspector.view = "logs";
     inspector.logs = null;
     inspector.logsError = undefined;
@@ -229,7 +231,10 @@ class ScopePanel {
       if (err instanceof IdentityError) {
         this.round.abort();
         this.detail = { ns: page.ns, name: page.name, uid: page.uid, error: scopeFailure(err), scroll: 0, maxScroll: 0, pageSize: 1 };
-      } else inspector.logsError = scopeFailure(err);
+      } else {
+        inspector.logsError = scopeFailure(err, `get pods/log · ${page.ns}/${page.name}`);
+        page.logsShortError = scopeFailure(err);
+      }
     }
     inspector.logsLoading = false;
     this.tui.requestRender();
@@ -272,6 +277,7 @@ class ScopePanel {
       i.view = "overview";
       i.logs = null;
       i.logsLoading = i.previousLogs = false;
+      page.logsShortError = undefined;
     } else if (key.kind === "esc") {
       this.round.abort();
       this.detail = undefined;
@@ -281,7 +287,7 @@ class ScopePanel {
       const containers = i.pod.containers;
       const name = containers[i.containerIndex]?.name;
       if (char === "a") {
-        const logs = i.view === "logs" ? (i.logsLoading ? "加载中" : i.logsError ?? "已读取") : undefined;
+        const logs = i.view === "logs" ? (i.logsLoading ? "加载中" : page.logsShortError ?? i.logsError ?? "已读取") : undefined;
         this.close(summarize(this.reader, page.data, name, page.chain, page.events, logs));
       } else if (char === "c" && containers.length > 1) {
         i.containerIndex = (i.containerIndex + 1) % containers.length;
@@ -295,7 +301,10 @@ class ScopePanel {
         } else if (char === "r" && !i.logsLoading) void this.logs(page);
         else i.logScroll = Math.max(0, Math.min(i.logMaxScroll, i.logScroll + movement(key, i.logPageSize)));
       } else if (char === "g" || char === "l") void this.logs(page);
-      else if (char === "r" && page.events && page.chain) void this.inspect(page.ns, page.name, page.uid, false, name);
+      else if (char === "p" && containers.length > 0) {
+        i.previousLogs = true;
+        void this.logs(page);
+      } else if (char === "r" && page.events && page.chain) void this.inspect(page.ns, page.name, page.uid, false, name);
       else page.scroll = Math.max(0, Math.min(page.maxScroll, page.scroll + movement(key, page.pageSize)));
     }
   }
@@ -316,8 +325,9 @@ class ScopePanel {
   invalidate() {}
   render(width: number): string[] {
     if (this.closed) return [];
+    const hasParent = this.detail ? this.path.length > 0 : this.path.length > 1;
     return renderScope(this.reader, this.path.at(-1), this.detail, this.failure, this.args,
-      width, this.tui.terminal?.rows ?? process.stdout.rows ?? 24, normalizeTheme(this.theme));
+      width, this.tui.terminal?.rows ?? process.stdout.rows ?? 24, normalizeTheme(this.theme), hasParent);
   }
 
   close(prompt: string | null = null) {

@@ -64,8 +64,15 @@ function weatherBadge(weather: RanchWeather, theme: NormalizedTheme): string {
 function moodBadge(mood: SceneMood): string {
   if (mood === "sunset") return "🌇 晚霞";
   if (mood === "night") return "🌙 星夜";
-  return "☀ 晴昼";
+  return "☀ 昼间";
 }
+
+const TAB_NAMES: Readonly<Record<PanelTab, string>> = {
+  ranch: "牧场",
+  herd: "牧群",
+  events: "告警",
+  connect: "连接",
+};
 
 function renderTabsRow(
   state: RanchPanelState,
@@ -81,8 +88,8 @@ function renderTabsRow(
   const alertPods = (state.snapshot?.stats.errorPods ?? 0) + (state.snapshot?.stats.warningPods ?? 0);
   const tabs = [
     { id: "ranch", label: "牧场", count: "" },
-    { id: "herd", label: "牧群", count: alertPods > 0 ? `(${alertPods}!)` : "" },
-    { id: "events", label: "告警", count: warnCount > 0 ? `(${warnCount})` : "" },
+    { id: "herd", label: "牧群", count: alertPods > 0 ? `(${alertPods}异常)` : "" },
+    { id: "events", label: "告警", count: warnCount > 0 ? `(${warnCount}事件)` : "" },
     { id: "connect", label: "连接", count: "" },
   ] as const;
 
@@ -187,7 +194,9 @@ function renderPaddockCaptions(
     const right = [compactLoad, alerts].filter(Boolean).join(" ");
     rowA.push(padToWidth(alignRow(titleStyled, right, segW), segW));
 
-    const count = meta.hiddenPodCount ? `${meta.visiblePodCount}/${slot.pods.length}` : String(slot.pods.length);
+    const count = meta.hiddenPodCount
+      ? `${meta.visiblePodCount}/${slot.pods.length}(+${meta.hiddenPodCount})`
+      : String(slot.pods.length);
     let detailStyled: string;
     if (slot.isIncubator) {
       detailStyled = theme.fg("warning", ` ${count} 待调度`);
@@ -236,7 +245,7 @@ function renderRanchHud(state: RanchPanelState, width: number, theme: Normalized
     const subLeft = clue
       ? `  ${theme.fg(pod.health === "error" ? "error" : "warning", `↳ ${sanitizeInline(clue)}`)}`
       : `  ${theme.fg("dim", `Owner ${pod.ownerKind}/${pod.ownerName} · CPU ${cpu} · MEM ${mem}`)}`;
-    const subRight = theme.fg("accent", "Enter 详情 · g 日志 · a AI诊断");
+    const subRight = theme.fg("accent", "Enter 详情 · g 日志 · i 节点 · a AI诊断");
     lines.push(alignRow(subLeft, subRight, width));
   } else if (slot?.paddock) {
     const n = slot.paddock.node;
@@ -263,6 +272,12 @@ function renderRanchHud(state: RanchPanelState, width: number, theme: Normalized
 }
 
 function buildFooterHints(state: RanchPanelState): KeyHint[] {
+  if (state.pendingConfirm) {
+    return [
+      { key: "y/Enter", label: state.pendingConfirm === "tls_insecure" ? "确认跳过TLS" : "确认清除凭证", primary: true },
+      { key: "Esc", label: "取消", primary: true },
+    ];
+  }
   if (state.inputMode !== "none") {
     return [
       { key: "Enter", label: "确认", primary: true },
@@ -277,10 +292,11 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
     ];
   }
   if (state.inspector?.kind === "pod") {
+    const inLogs = state.inspector.view === "logs";
     return [
-      { key: "l", label: state.inspector.view === "logs" ? "切详情" : "看日志", primary: true },
+      { key: inLogs ? "l" : "l/g", label: inLogs ? "切详情" : "看日志", primary: true },
       ...(state.inspector.pod.containers.length > 1 ? [{ key: "c", label: "切容器", primary: true }] : []),
-      { key: "Esc", label: "返回", primary: true },
+      { key: "Esc", label: inLogs ? "回详情" : `回${TAB_NAMES[state.tab]}`, primary: true },
       { key: "p", label: state.inspector.previousLogs ? "当前日志" : "前次日志", primary: true },
       { key: "a", label: "AI诊断" },
       { key: "r", label: "刷新" },
@@ -292,7 +308,7 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
       { key: "Enter", label: "看Pod", primary: true },
       { key: "a", label: "AI诊断", primary: true },
       { key: "r", label: "刷新" },
-      { key: "Esc", label: "返回", primary: true },
+      { key: "Esc", label: `回${TAB_NAMES[state.tab]}`, primary: true },
     ];
   }
   if (state.tab === "ranch") {
@@ -302,10 +318,11 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
       { key: "Enter", label: "详情", primary: true },
       { key: "!", label: "找告警", primary: true },
       { key: "g", label: "日志" },
+      { key: "i", label: "节点" },
       { key: "a", label: "AI诊断", primary: true },
       { key: "v", label: "昼夜" },
       { key: "c", label: "集群" },
-      { key: "Space", label: state.animPaused ? "续动" : "暂停" },
+      { key: "Space", label: state.animPaused ? "续动动画" : "暂停动画" },
       { key: "?", label: "图鉴" },
       { key: "Esc", label: "关闭" },
     ];
@@ -333,11 +350,13 @@ function buildFooterHints(state: RanchPanelState): KeyHint[] {
     ];
   }
   return [
+    { key: "↑↓", label: "选集群", primary: true },
     { key: "Enter", label: "切集群", primary: true },
-    { key: "u", label: "改URL", primary: true },
-    { key: "t", label: "改Token", primary: true },
+    { key: "u", label: "设URL", primary: true },
+    { key: "t", label: "设Token", primary: true },
+    { key: "x", label: "清除凭证" },
     { key: "d", label: state.mode === "demo" ? "切直连" : "切Demo" },
-    { key: "k", label: "TLS" },
+    { key: "k", label: state.tlsInsecure ? "严格TLS" : "跳过TLS" },
     { key: "w", label: "底部条" },
     { key: "p", label: "测连接" },
     { key: "Esc", label: "关闭" },
@@ -444,7 +463,10 @@ export function renderRanchPanel(
         const barW = width >= 100 ? 10 : 6;
         const alertTotal = s.errorPods + s.warningPods;
         const alertBadge = alertTotal > 0 ? theme.bold(theme.fg("error", `⚠${alertTotal}`)) : theme.fg("dim", "⚠0");
-        const summaryLeft = `  牧区 ${s.readyNodes}/${s.totalNodes}  🐄${s.healthyPods}  ${alertBadge}  🥚${s.pendingPods}`;
+        const donePart = s.succeededPods > 0 ? `  🌾${s.succeededPods}` : "";
+        const termPart = s.terminatingPods > 0 ? `  ⏳${s.terminatingPods}` : "";
+        const totalPart = width >= 108 ? `  ${theme.fg("dim", `共${s.totalPods}`)}` : "";
+        const summaryLeft = `  牧区 ${s.readyNodes}/${s.totalNodes}  🐄${s.healthyPods}  ${alertBadge}  🥚${s.pendingPods}${donePart}${termPart}${totalPart}`;
         const summaryRight =
           width >= 72
             ? `CPU ${renderMiniBar(s.cpuPercent, barW, theme)} ${s.cpuPercent}%  MEM ${renderMiniBar(s.memPercent, barW, theme)} ${s.memPercent}%`
@@ -481,7 +503,7 @@ export function renderRanchPanel(
           ),
         );
       } else if (showLegendRow) {
-        const pagePrefix = scene.totalPages > 1 ? `分页 ${scene.pageIndex + 1}/${scene.totalPages} · ` : "";
+        const pagePrefix = scene.totalPages > 1 ? `分页 ${scene.pageIndex + 1}/${scene.totalPages} (←→翻页) · ` : "";
         lines.push(
           fitLine(
             `  ${theme.fg("dim", pagePrefix)}${theme.fg("error", "红 ! 故障")} · ${theme.fg("warning", "黄 ! 提醒")} · 金线 选中 · ? 图鉴`,
@@ -500,11 +522,17 @@ export function renderRanchPanel(
     lines.push(...renderConnectTab(state, width, bodyBudget, theme, rowMap, lines.length));
   }
 
-  if (state.error) {
-    lines.push(fitLine(`  ${theme.fg("error", `✖ ${sanitizeInline(state.error)}`)}`, width));
+  if (state.pendingConfirm) {
+    const confirmText =
+      state.pendingConfirm === "tls_insecure"
+        ? "⚠ 确认跳过 TLS 证书校验（存在中间人风险）？按 y/Enter 确认，Esc 或其他键取消"
+        : "⚠ 确认清除本地保存的 Rancher URL 与 Token？按 y/Enter 确认，Esc 或其他键取消";
+    lines.push(fitLine(`  ${theme.bold(theme.fg("warning", confirmText))}`, width));
   } else if (state.notice) {
     const toneColor = state.notice.tone === "info" ? "muted" : state.notice.tone;
     lines.push(fitLine(`  ${theme.fg(toneColor, sanitizeInline(state.notice.text))}`, width));
+  } else if (state.error) {
+    lines.push(fitLine(`  ${theme.fg("error", `✖ ${sanitizeInline(state.error)}`)}`, width));
   } else {
     lines.push(renderRule(width, theme, "─", "borderMuted"));
   }

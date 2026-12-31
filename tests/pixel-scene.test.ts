@@ -1,7 +1,7 @@
 import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { PixelCanvas } from "../src/pixel/canvas.js";
-import { SPRITE_COLORS } from "../src/pixel/palette.js";
+import { FENCE_COLORS, SPRITE_COLORS } from "../src/pixel/palette.js";
 import { selectPodSprite } from "../src/pixel/sprites.js";
 import { renderRanchScene } from "../src/pixel/ranch-scene.js";
 import { RanchService } from "../src/ranch-service.js";
@@ -164,5 +164,18 @@ describe("UTF-8 half-block pixel canvas & ranch scene", () => {
         }
       }
     }
+
+    // Selected alerting paddock retains red alert fence posts on its own border corners
+    const alertSlotIdx = prod.paddocks.findIndex((p) => p.alertCount > 0);
+    const alertSelectedScene = renderRanchScene(prod, {
+      widthCols: 100,
+      canvasRows: 12,
+      animTick: 0,
+      selectedSlotIndex: alertSlotIdx,
+      selectedPodIndex: 0,
+    });
+    const alertMeta = alertSelectedScene.paddockMetas.find((m) => m.slotIndex === alertSlotIdx)!;
+    const cornerCell = sliceByColumn(alertSelectedScene.lines[alertMeta.yRowStart]!, alertMeta.xStart, 1);
+    expect(cornerCell).toContain(FENCE_COLORS.alertPost.join(";"));
   });
 });

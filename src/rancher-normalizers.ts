@@ -125,7 +125,7 @@ export function classifyPodHealth(params: {
       return { health: "warning", reason: waiting || `NotReady (${readyContainers}/${totalContainers})` };
     }
     if (restarts >= 4) {
-      return { health: "warning", reason: `HighRestarts (${restarts})` };
+      return { health: "warning", reason: "HighRestarts" };
     }
     return { health: "healthy", reason: "Running" };
   }
@@ -304,10 +304,24 @@ export function normalizePod(
   const specContainers = asArr(spec.containers);
   let cpuRequestMillis = 0;
   let memRequestBytes = 0;
+  let cpuLimitMillis = 0;
+  let memLimitBytes = 0;
+  let hasCpuLimit = false;
+  let hasMemLimit = false;
   for (const sc of specContainers) {
-    const req = asObj(asObj(asObj(sc).resources).requests);
+    const res = asObj(asObj(sc).resources);
+    const req = asObj(res.requests);
+    const lim = asObj(res.limits);
     cpuRequestMillis += parseCpuMillis(req.cpu);
     memRequestBytes += parseMemoryBytes(req.memory);
+    if (lim.cpu !== undefined && lim.cpu !== null && String(lim.cpu).trim() !== "") {
+      hasCpuLimit = true;
+      cpuLimitMillis += parseCpuMillis(lim.cpu);
+    }
+    if (lim.memory !== undefined && lim.memory !== null && String(lim.memory).trim() !== "") {
+      hasMemLimit = true;
+      memLimitBytes += parseMemoryBytes(lim.memory);
+    }
   }
 
   const podScheduledCond = asArr(status.conditions)
@@ -384,6 +398,8 @@ export function normalizePod(
     age: formatAge(createdAt, nowMs),
     cpuRequestMillis,
     memRequestBytes,
+    ...(hasCpuLimit ? { cpuLimitMillis } : {}),
+    ...(hasMemLimit ? { memLimitBytes } : {}),
     ...(usage ? { cpuUsageMillis: usage.cpuMillis, memUsageBytes: usage.memBytes } : {}),
     containers,
     labels,

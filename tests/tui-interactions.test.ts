@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readTeaRancherConfig, writeTeaRancherConfig } from "../src/config.js";
 import { RanchPoller } from "../src/ranch-poller.js";
 import { RanchService } from "../src/ranch-service.js";
 import { openRanchPanel, type OpenRanchPanelParams } from "../src/tui/panel-host.js";
@@ -7,10 +11,20 @@ import { renderRanchPanel, type PanelHitMap } from "../src/tui/panel-render.js";
 import type { RanchPanelState } from "../src/tui/panel-state.js";
 import type { PodLogsRequest, PodLogsResult } from "../src/types.js";
 
+const tempDirs: string[] = [];
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tea-rancher-tui-int-"));
+  tempDirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
 interface TestPanel {
   state: RanchPanelState;
   handleInput(data: string): void;
-  handleMouse(event: { type: "click"; button: "left"; x: number; y: number }): { handled: boolean };
+  handleMouse(event: { type: "click"; button: "left" | "right"; x: number; y: number } | { type: "wheel"; wheelDelta: number }): { handled: boolean };
   render(width: number): string[];
   dispose(): void;
 }
@@ -248,5 +262,259 @@ describe("Pixel Ranch panel interactions", () => {
       expect(previous.at(-1)?.trim()).toBe(`entry ${first - 1}`);
       press(panel, "\x1b[6~");
       expect(panel.render(40)).toEqual(tail);
+    }));
+
+  it("requires 2-step confirmation for TLS insecure (above errors, non-expiring, mouse-safe, env-locked)", async () => {
+    const dir = makeTempDir();
+    await writeTeaRancherConfig(dir, {
+      serverUrl: "https://rancher.example.com",
+      token: "token-abc12:secretvalue999",
+      tlsInsecure: false,
+      demoMode: true,
+    });
+    const service = new RanchService({ agentDir: dir, env: {} });
+    const poller = new RanchPoller({ service });
+    let closed = false;
+
+    const custom = async (factory: (...args: unknown[]) => TestPanel) => {
+      const panel = factory({ requestRender() {}, terminal: { rows: 24 } }, {}, {}, () => {
+        closed = true;
+      });
+      try {
+        await vi.waitFor(() => expect(panel.state.snapshot?.cluster.id).toBe("demo-prod"));
+        press(panel, "4");
+        panel.state.error = "self-signed certificate in certificate chain";
+        // Single 'k' enters pendingConfirm without persisting and overrides error banner
+        press(panel, "k");
+        expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false);
+        expect(panel.state.expireNoticeIfNeeded(Number.MAX_SAFE_INTEGER)).toBe(false);
+        let screen = panel.render(100).join("\n");
+        expect(screen).toContain("确认跳过 TLS");
+        expect(screen).toContain("y/Enter");
+
+        // Esc cancels confirmation WITHOUT closing panel or persisting
+        press(panel, "\x1b");
+        expect(closed).toBe(false);
+        expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false);
+
+        // Mouse click on cluster row clears pendingConfirm so Enter does NOT persist TLS
+        press(panel, "k");
+        let hits!: PanelHitMap;
+        renderRanchPanel(panel.state, 100, undefined, { terminalRows: 24, onHitMap: (m) => { hits = m; } });
+        const firstRowY = [...hits.rowMap.keys()][0]!;
+        panel.handleMouse({ type: "click", button: "left", x: 4, y: firstRowY });
+        press(panel, "\r");
+        await new Promise((r) => setTimeout(r, 20));
+        expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false);
+
+        // Mouse wheel also clears pendingConfirm so subsequent Enter does NOT persist TLS
+        press(panel, "4", "k");
+        panel.handleMouse({ type: "wheel", wheelDelta: 1 });
+        press(panel, "\r");
+        await new Promise((r) => setTimeout(r, 20));
+        expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false);
+
+        // Confirming with k + y persists tlsInsecure=true; subsequent k restores strict TLS in 1 step
+        press(panel, "4", "k", "y");
+        await vi.waitFor(() => expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(true));
+        press(panel, "k");
+        await vi.waitFor(() => expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false));
+      } finally {
+        panel.dispose();
+      }
+      return null;
+    };
+
+    await openRanchPanel({
+      agentDir: dir, env: {}, service, poller, syncToolsActive() {},
+      pi: {} as OpenRanchPanelParams["pi"],
+      ctx: { hasUI: true, ui: { custom } } as unknown as OpenRanchPanelParams["ctx"],
+    });
+
+    // Bidirectional env lock (both true and false) stays visible even when state.error is non-empty
+    for (const envVal of ["true", "false"] as const) {
+      const envLocked = { TEA_RANCHER_TLS_INSECURE: envVal, TEA_RANCHER_DEMO: "1" };
+      const envService = new RanchService({ agentDir: dir, env: envLocked });
+      const envPoller = new RanchPoller({ service: envService });
+      await openRanchPanel({
+        agentDir: dir, env: envLocked, service: envService, poller: envPoller, syncToolsActive() {},
+        pi: {} as OpenRanchPanelParams["pi"],
+        ctx: {
+          hasUI: true,
+          ui: {
+            custom: async (factory: (...args: unknown[]) => TestPanel) => {
+              const panel = factory({ requestRender() {}, terminal: { rows: 24 } }, {}, {}, () => {});
+              try {
+                await vi.waitFor(() => expect(panel.state.snapshot).not.toBeNull());
+                press(panel, "4");
+                panel.state.error = "TLS handshake failed";
+                press(panel, "k");
+                expect(panel.render(100).join("\n")).toContain("环境变量");
+                expect(readTeaRancherConfig(dir, {}).tlsInsecure).toBe(false);
+              } finally {
+                panel.dispose();
+              }
+              return null;
+            },
+          },
+        } as unknown as OpenRanchPanelParams["ctx"],
+      });
+    }
+  });
+
+  it("confirms Connect tab credential clear (x), stops poller without restarting, preserves notices, and deactivates tools", async () => {
+    const dir = makeTempDir();
+    await writeTeaRancherConfig(dir, {
+      serverUrl: "https://rancher.example.com",
+      token: "token-abc12:secretvalue999",
+      defaultClusterId: "demo-prod",
+      dockEnabled: true,
+      demoMode: false,
+    });
+    const service = new RanchService({ agentDir: dir, env: {} });
+    const poller = new RanchPoller({ service });
+    poller.start("demo-prod");
+    const syncSpy = vi.fn();
+
+    await openRanchPanel({
+      agentDir: dir, env: {}, service, poller, syncToolsActive: syncSpy,
+      pi: {} as OpenRanchPanelParams["pi"],
+      ctx: {
+        hasUI: true,
+        ui: {
+          custom: async (factory: (...args: unknown[]) => TestPanel) => {
+            const panel = factory({ requestRender() {}, terminal: { rows: 24 } }, {}, {}, () => {});
+            try {
+              press(panel, "4", "x", "\x1b");
+              expect(readTeaRancherConfig(dir, {}).token).toBe("token-abc12:secretvalue999");
+
+              press(panel, "x", "y");
+              await vi.waitFor(() => expect(readTeaRancherConfig(dir, {}).token).toBeUndefined());
+              await vi.waitFor(() => expect(panel.state.snapshot?.cluster.id).toBe("demo-prod"));
+              expect(poller.getState().active).toBe(false);
+              expect(syncSpy).toHaveBeenCalledWith(false);
+              expect(panel.render(100).join("\n")).toContain("已清除本地保存的 Rancher 连接配置与凭证");
+            } finally {
+              panel.dispose();
+            }
+            return null;
+          },
+        },
+      } as unknown as OpenRanchPanelParams["ctx"],
+    });
+
+    // When env credentials remain active after clearing local config, reload must NOT overwrite the env-active warning
+    const envDir = makeTempDir();
+    await writeTeaRancherConfig(envDir, {
+      serverUrl: "https://stored.invalid",
+      token: "token-stored:secret1111",
+    });
+    const liveEnv = { TEA_RANCHER_URL: "https://env.invalid", TEA_RANCHER_TOKEN: "token-env:secret2222" };
+    const envSvc = new RanchService({
+      agentDir: envDir,
+      env: liveEnv,
+      httpGet: async ({ url }) => {
+        const p = new URL(url).pathname;
+        if (p === "/v3/clusters") return { status: 200, body: JSON.stringify({ data: [{ id: "c-env", name: "env-cluster", state: "active" }] }) };
+        return { status: 200, body: JSON.stringify({ items: [] }) };
+      },
+    });
+    const envPoller = new RanchPoller({ service: envSvc });
+    await openRanchPanel({
+      agentDir: envDir, env: liveEnv, service: envSvc, poller: envPoller, syncToolsActive() {},
+      pi: {} as OpenRanchPanelParams["pi"],
+      ctx: {
+        hasUI: true,
+        ui: {
+          custom: async (factory: (...args: unknown[]) => TestPanel) => {
+            const panel = factory({ requestRender() {}, terminal: { rows: 24 } }, {}, {}, () => {});
+            try {
+              await vi.waitFor(() => expect(panel.state.snapshot?.cluster.id).toBe("c-env"));
+              press(panel, "4", "x", "y");
+              await vi.waitFor(() => expect(readTeaRancherConfig(envDir, {}).token).toBeUndefined());
+              await vi.waitFor(() => expect(panel.state.loading).toBe(false));
+              const rendered = panel.render(100).join("\n");
+              expect(rendered).toContain("环境变量");
+              expect(rendered).not.toContain("已刷新牧场");
+            } finally {
+              panel.dispose();
+            }
+            return null;
+          },
+        },
+      } as unknown as OpenRanchPanelParams["ctx"],
+    });
+
+    // Corrupt JSON config must fail safely AND display error notice even when state.error is already set
+    const badDir = makeTempDir();
+    const corruptPath = join(badDir, "tea-rancher.json");
+    writeFileSync(corruptPath, "{ invalid", { mode: 0o600 });
+    const badSvc = new RanchService({ agentDir: badDir, env: { TEA_RANCHER_DEMO: "1" } });
+    const badPoller = new RanchPoller({ service: badSvc });
+    await openRanchPanel({
+      agentDir: badDir, env: { TEA_RANCHER_DEMO: "1" }, service: badSvc, poller: badPoller, syncToolsActive() {},
+      pi: {} as OpenRanchPanelParams["pi"],
+      ctx: {
+        hasUI: true,
+        ui: {
+          custom: async (factory: (...args: unknown[]) => TestPanel) => {
+            const panel = factory({ requestRender() {}, terminal: { rows: 24 } }, {}, {}, () => {});
+            try {
+              await vi.waitFor(() => expect(panel.state.snapshot?.cluster.id).toBe("demo-prod"));
+              press(panel, "4");
+              panel.state.error = "previous network error";
+              press(panel, "x", "y");
+              await vi.waitFor(() => expect(panel.render(100).join("\n")).toContain("清除凭证失败"));
+            } finally {
+              panel.dispose();
+            }
+            return null;
+          },
+        },
+      } as unknown as OpenRanchPanelParams["ctx"],
+    });
+  });
+
+  it("supports hierarchical Esc from logs (reloading current logs after previous), 1-4 tab switching, g logs, and distinct alert counts", () =>
+    withPanel(async (panel, service) => {
+      const getLogs = vi.spyOn(service, "getPodLogs").mockImplementation(async (req) =>
+        response(req, [req.previous ? "PREVIOUS_CRASH_LINE" : "CURRENT_LIVE_LINE"]));
+      // Distinct 3 alert counts at 80 cols + Space pause animation label
+      const wide80 = panel.render(80).join("\n");
+      expect(wide80).toContain("2 牧群(2异常)");
+      expect(wide80).toContain("3 告警(4事件)");
+      expect(panel.render(120).join("\n")).toContain("暂停动画");
+
+      press(panel, "!");
+      expect(panel.render(100).join("\n")).toContain("待处理 1/3（异常+Pending）");
+
+      press(panel, " ");
+      expect(panel.render(120).join("\n")).toContain("续动动画");
+
+      // Open Pod details -> g enters logs -> p loads previous -> Esc resets logs -> g reloads current logs (never stale previous)
+      press(panel, "\r");
+      expect(panel.state.inspector?.kind).toBe("pod");
+      press(panel, "g");
+      await vi.waitFor(() => expect(panel.render(80).join("\n")).toContain("CURRENT_LIVE_LINE"));
+      expect(panel.render(80).join("\n")).toContain("当前日志");
+      expect(panel.render(80).join("\n")).toContain("Esc 回详情");
+      press(panel, "p");
+      await vi.waitFor(() => expect(panel.render(80).join("\n")).toContain("PREVIOUS_CRASH_LINE"));
+      expect(panel.render(80).join("\n")).toContain("前次日志");
+      press(panel, "\x1b");
+      expect(panel.state.inspector?.kind).toBe("pod");
+      if (panel.state.inspector?.kind === "pod") {
+        expect(panel.state.inspector.view).toBe("overview");
+        expect(panel.state.inspector.previousLogs).toBe(false);
+      }
+      press(panel, "g");
+      await vi.waitFor(() => expect(panel.render(80).join("\n")).toContain("CURRENT_LIVE_LINE"));
+      expect(panel.render(80).join("\n")).toContain("当前日志");
+      expect(panel.render(80).join("\n")).not.toContain("PREVIOUS_CRASH_LINE");
+      expect(getLogs).toHaveBeenLastCalledWith(expect.objectContaining({ previous: false }), expect.anything());
+
+      press(panel, "\x1b", "2");
+      expect(panel.state.inspector).toBeNull();
+      expect(panel.state.tab).toBe("herd");
     }));
 });

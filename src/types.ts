@@ -110,6 +110,8 @@ export interface PodInfo {
   readonly age: string;
   readonly cpuRequestMillis: number;
   readonly memRequestBytes: number;
+  readonly cpuLimitMillis?: number;
+  readonly memLimitBytes?: number;
   readonly cpuUsageMillis?: number;
   readonly memUsageBytes?: number;
   readonly containers: readonly ContainerStatusInfo[];

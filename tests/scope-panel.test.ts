@@ -93,7 +93,8 @@ describe("scoped navigation", () => {
     ui.press("p");
     await ui.wait("前次日志");
     ui.press("c");
-    expect(ui.screen(40)).not.toContain("前次日志:");
+    await ui.wait("当前日志");
+    expect(ui.screen(40)).not.toContain("前次日志");
     ui.press(esc, esc);
     await ui.done;
     expect(ui.paths).toEqual([]);
@@ -133,7 +134,11 @@ describe("scoped navigation", () => {
     expect(ui.screen()).toContain("未完成");
     if (status === 403) {
       expect(ui.screen()).not.toContain("early");
-      expect(ui.screen(40)).toContain("/rancher scope <namespace> <pod>");
+      expect(ui.screen()).toContain("list pods · shop");
+      expect(ui.screen(40)).toContain("/rancher scope shop <pod>");
+      expect(ui.screen()).not.toContain("Enter 详情");
+      expect(ui.screen()).toContain("LIVE·RO");
+      expect(ui.screen(100)).toContain("test (c-test)");
     }
     ui.press("r");
     await ui.wait("retry-result");
@@ -357,5 +362,39 @@ describe("scope-late-result", () => {
     await ui.done;
     expect(ui.notify).toHaveBeenCalledWith(expect.stringContaining("连接已改变"), "warning");
     expect(ui.sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("shows UTC Z timestamps, hides c on single-container detail, supports p previous logs, Esc labels, limits, and wrapped long-ns 403", async () => {
+    // Direct single-container Demo Pod: Esc 关闭, no 'c 容器', MEM + limits, UTC Z time, '·' separators, p jumps to previous logs
+    const ui = open("shop payment-worker-7c9d8f-x4k2p", undefined, 26);
+    await ui.wait("CrashLoopBackOff");
+    const detail100 = ui.screen(100);
+    expect(detail100).toMatch(/\d{2}:\d{2}:\d{2}Z/);
+    expect(detail100).toContain("MEM req 512Mi / lim 512Mi");
+    expect(detail100).toContain("ghcr.io/example/payment-worker:3.2.0");
+    expect(detail100).toContain("10.42.2.67");
+    expect(detail100).not.toContain("容器 1/1");
+    expect(detail100).not.toContain("c 容器");
+    expect(detail100).toContain("Esc 关闭");
+    expect(detail100).toContain(" · ");
+
+    // Pressing 'p' directly in detail opens previous logs
+    ui.press("p");
+    await ui.wait("前次日志");
+    expect(ui.screen(100)).toContain("Esc 回详情");
+    ui.press(esc);
+    expect(ui.screen(100)).toContain("Pod 详情");
+    ui.press(esc);
+    await ui.done;
+
+    // Long namespace 403 at 40 cols wraps without losing <pod>
+    const longNs = "ns-" + "a".repeat(38);
+    const ui403 = open(longNs, async () => reply({ message: "secret-upstream-detail" }, 403), 16);
+    await ui403.wait("403");
+    const screen40 = ui403.screen(40);
+    expect(screen40).not.toContain("secret-upstream-detail");
+    expect(screen40.replace(/\n/g, "")).toContain(`${longNs} <pod>`);
+    ui403.press(esc);
+    await ui403.done;
   });
 });

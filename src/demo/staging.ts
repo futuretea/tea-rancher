@@ -93,6 +93,8 @@ export function makeStagingDataset(nowMs: number): DemoClusterDataset {
     age: formatAge(created4h, nowMs),
     cpuRequestMillis: cpuReq,
     memRequestBytes: memMi * MI,
+    cpuLimitMillis: cpuReq * 2,
+    memLimitBytes: memMi * 2 * MI,
     cpuUsageMillis: Math.round(cpuReq * 0.65),
     memUsageBytes: Math.round(memMi * 0.72 * MI),
     containers: [{ name: ownerName, image: `ghcr.io/example/${ownerName}:staging`, ready: true, state: "running", restartCount: 0 }],

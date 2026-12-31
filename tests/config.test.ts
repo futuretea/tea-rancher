@@ -35,9 +35,11 @@ describe("config & security invariants", () => {
       url: "http://127.0.0.1:8443",
     });
     expect(normalizeRancherServerUrl("http://rancher.example.com").error).toMatch(/https:\/\//);
-    expect(normalizeRancherServerUrl("https://user:pass@rancher.example.com").error).toMatch(/credentials/);
-    expect(normalizeRancherServerUrl("https://rancher.example.com?foo=bar").error).toMatch(/query/);
-    expect(normalizeRancherServerUrl("https://rancher.example.com\x1b[31m").error).toMatch(/control/);
+    expect(normalizeRancherServerUrl("http://rancher.example.com").error).toMatch(/必须使用/);
+    expect(normalizeRancherServerUrl("https://user:pass@rancher.example.com").error).toMatch(/内嵌账号密码/);
+    expect(normalizeRancherServerUrl("https://rancher.example.com?foo=bar").error).toMatch(/查询参数/);
+    expect(normalizeRancherServerUrl("https://rancher.example.com\x1b[31m").error).toMatch(/控制字符/);
+    expect(normalizeRancherServerUrl("not a url").error).toMatch(/格式无效/);
   });
 
   it("rejects path traversal and injection in cluster IDs and k8s segments", () => {
@@ -71,6 +73,7 @@ describe("config & security invariants", () => {
     const resolved = resolveRancherConfig(dir, {});
     expect(resolved.configured).toBe(true);
     expect(resolved.authSource).toBe("stored");
+    expect(resolved.tlsFromEnv).toBe(false);
 
     // Env overrides stored credentials
     const envResolved = resolveRancherConfig(dir, {
@@ -80,6 +83,7 @@ describe("config & security invariants", () => {
     expect(envResolved.authSource).toBe("env-token");
     expect(envResolved.token).toBe("token-env99:overridevalue888");
     expect(envResolved.tlsInsecure).toBe(false);
+    expect(envResolved.tlsFromEnv).toBe(true);
 
     // Symlink target must be refused
     const targetFile = join(dir, "real.json");
@@ -122,7 +126,7 @@ describe("config & security invariants", () => {
       TEA_RANCHER_TOKEN_FILE: linkTok,
     });
     expect(blocked.configured).toBe(false);
-    expect(blocked.warning).toMatch(/not a regular file/);
+    expect(blocked.warning).toMatch(/不是普通文件/);
   });
 
   it("masks tokens and redacts bearer/basic/rancher/PEM secrets and ANSI/BiDi escapes", () => {

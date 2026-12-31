@@ -31,14 +31,25 @@ export function boundToolText(
   return `${head}\n\n... [truncated ${redacted.length - head.length - tail.length} chars] ...\n\n${tail}`;
 }
 
-export function formatClustersList(mode: DataSourceMode, clusters: readonly RancherClusterSummary[]): string {
+export function formatClustersList(
+  mode: DataSourceMode,
+  clusters: readonly RancherClusterSummary[],
+  opts: { readonly defaultClusterId?: string } = {},
+): string {
   if (clusters.length === 0) return `No clusters found (mode=${mode}).`;
+  const effectiveDefault =
+    opts.defaultClusterId && clusters.some((c) => c.id === opts.defaultClusterId || c.name === opts.defaultClusterId)
+      ? clusters.find((c) => c.id === opts.defaultClusterId || c.name === opts.defaultClusterId)?.id
+      : opts.defaultClusterId === undefined
+        ? undefined
+        : clusters[0]?.id;
   const lines = [
     `Rancher clusters (mode=${mode}, read-only, count=${clusters.length}):`,
-    ...clusters.map(
-      (c) =>
-        `- ${sanitizeInline(c.name)} (id=${sanitizeInline(c.id)}) | state=${sanitizeInline(c.state)} | provider=${sanitizeInline(c.provider)} | k8s=${sanitizeInline(c.k8sVersion || "-")} | nodes=${c.nodeCount} | pods=${c.podCount}`,
-    ),
+    ...clusters.map((c) => {
+      const defMark = effectiveDefault && c.id === effectiveDefault ? " [默认]" : "";
+      const note = c.transitioningMessage ? ` | note=${sanitizeInline(c.transitioningMessage)}` : "";
+      return `- ${sanitizeInline(c.name)} (id=${sanitizeInline(c.id)})${defMark} | state=${sanitizeInline(c.state)} | provider=${sanitizeInline(c.provider)} | k8s=${sanitizeInline(c.k8sVersion || "-")} | nodes=${c.nodeCount} | pods=${c.podCount}${note}`;
+    }),
   ];
   return boundToolText(lines.join("\n"));
 }
@@ -141,7 +152,7 @@ export function formatPodDetail(pod: PodInfo, events: readonly K8sEventInfo[]): 
     `Pod: ${pod.namespace}/${pod.name}`,
     `Status: ${pod.statusReason} (phase=${pod.phase}, health=${pod.health}, ready=${pod.readyContainers}/${pod.totalContainers}, restarts=${pod.restarts})`,
     `Node: ${pod.nodeName || "unscheduled"} | IP: ${pod.podIP || "-"} | Owner: ${pod.ownerKind}/${pod.ownerName} | Age: ${pod.age}`,
-    `CPU: req=${formatCpuMillis(pod.cpuRequestMillis)}${pod.cpuUsageMillis !== undefined ? ` actual=${formatCpuMillis(pod.cpuUsageMillis)}` : ""} | MEM: req=${formatMemoryBytes(pod.memRequestBytes)}${pod.memUsageBytes !== undefined ? ` actual=${formatMemoryBytes(pod.memUsageBytes)}` : ""}`,
+    `CPU: req=${formatCpuMillis(pod.cpuRequestMillis)}${pod.cpuLimitMillis !== undefined ? ` lim=${formatCpuMillis(pod.cpuLimitMillis)}` : ""}${pod.cpuUsageMillis !== undefined ? ` actual=${formatCpuMillis(pod.cpuUsageMillis)}` : ""} | MEM: req=${formatMemoryBytes(pod.memRequestBytes)}${pod.memLimitBytes !== undefined ? ` lim=${formatMemoryBytes(pod.memLimitBytes)}` : ""}${pod.memUsageBytes !== undefined ? ` actual=${formatMemoryBytes(pod.memUsageBytes)}` : ""}`,
     "",
     "Containers:",
     ...pod.containers.map(

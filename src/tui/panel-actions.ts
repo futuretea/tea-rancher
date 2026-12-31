@@ -17,7 +17,7 @@ export interface PanelActionDeps {
   readonly poller: RanchPoller;
   readonly agentDir: string;
   readonly env: NodeJS.ProcessEnv;
-  readonly syncToolsActive: () => void;
+  readonly syncToolsActive: (activateForSession?: boolean) => void;
 }
 
 export class RanchPanelActions {
@@ -66,6 +66,18 @@ export class RanchPanelActions {
         ? `${sanitizeInline(cfg.accessKey)}:***`
         : "";
     this.state.tlsInsecure = cfg.tlsInsecure;
+    this.state.tlsFromEnv = Boolean(cfg.tlsFromEnv);
+    this.state.authSource = cfg.authSource;
+    this.state.configPath = cfg.configPath;
+  }
+
+  cancelPodLogs(): void {
+    this.logsSeq += 1;
+    this.logsAbort?.abort();
+    this.logsAbort = null;
+    if (this.state.inspector?.kind === "pod") {
+      this.state.inspector.logsLoading = false;
+    }
   }
 
   async loadData(force: boolean): Promise<void> {
@@ -110,6 +122,7 @@ export class RanchPanelActions {
       }
     } catch (err) {
       if (this.isClosed() || seq !== this.loadSeq || ctrl.signal.aborted) return;
+      this.state.notice = null;
       this.state.error = err instanceof Error ? err.message : String(err);
     } finally {
       if (!this.isClosed() && seq === this.loadSeq) {
@@ -239,8 +252,7 @@ export class RanchPanelActions {
     void this.loadData(true);
   }
 
-  async toggleTlsInsecure(): Promise<void> {
-    const nextTls = !this.state.tlsInsecure;
+  async setTlsInsecure(nextTls: boolean): Promise<void> {
     try {
       await writeTeaRancherConfig(this.deps.agentDir, { tlsInsecure: nextTls }, this.deps.env);
       this.deps.service.clearCache();
@@ -248,13 +260,51 @@ export class RanchPanelActions {
       this.state.setNotice(
         this.state.tlsInsecure
           ? "当前 TLS 状态: 跳过自签名证书校验 (tlsInsecure=true)"
-          : "当前 TLS 状态: 严格校验服务器证书",
-        "warning",
+          : "当前 TLS 状态: 已恢复严格校验服务器证书",
+        this.state.tlsInsecure ? "warning" : "success",
       );
     } catch (err) {
       this.state.setNotice(`更新 TLS 配置失败: ${err instanceof Error ? err.message : String(err)}`, "error");
     }
     this.repaint();
+  }
+
+  async toggleTlsInsecure(): Promise<void> {
+    await this.setTlsInsecure(!this.state.tlsInsecure);
+  }
+
+  async clearCredentials(): Promise<void> {
+    try {
+      await writeTeaRancherConfig(
+        this.deps.agentDir,
+        { serverUrl: null, token: null, accessKey: null, secretKey: null, defaultClusterId: null },
+        this.deps.env,
+      );
+    } catch (err) {
+      this.state.setNotice(`清除凭证失败: ${err instanceof Error ? err.message : String(err)}`, "error");
+      this.repaint();
+      return;
+    }
+    this.deps.service.clearCache();
+    this.deps.poller.stop();
+    this.state.dockEnabled = false;
+    this.deps.syncToolsActive(false);
+    this.syncConfigView();
+    this.state.selectedClusterId = "";
+    this.state.snapshot = null;
+    this.state.clusters = [];
+    this.state.selectedSlotIndex = 0;
+    this.state.selectedPodIndex = 0;
+    this.state.connectCursor = 0;
+    this.state.error = undefined;
+    this.state.setNotice(
+      this.state.configured
+        ? "已清除本地配置；当前仍由环境变量生效。"
+        : "已清除本地保存的 Rancher 连接配置与凭证。",
+      this.state.configured ? "warning" : "info",
+    );
+    // Cache was already cleared above; use force=false so loadData does not overwrite this notice.
+    void this.loadData(false);
   }
 
   async toggleDock(): Promise<void> {

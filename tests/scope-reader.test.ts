@@ -239,4 +239,47 @@ describe("scope-handoff", () => {
     expect(msg).not.toContain("private text");
     expect(Array.from(msg).length).toBeLessThanOrEqual(2048);
   });
+
+  it("includes allowlisted unverifiedOwnerRef, rejects malicious owner refs, and marks Demo events as simulated", async () => {
+    const { reader, detail } = await inspect(() => response({ items: [event(1)] }));
+    const events = await eventEvidence(reader, detail, signal);
+
+    // Valid allowlisted unverified owner reference is surfaced separately from verified owners
+    const withValidRef = summarize(
+      reader,
+      detail,
+      "main",
+      { verified: [], reference: "ReplicaSet/payment-worker-7c9d8f", note: "403 无权限" },
+      events,
+    );
+    expect(withValidRef).toContain('"owners":[]');
+    expect(withValidRef).toContain('"unverifiedOwnerRef":"ReplicaSet/payment-worker-7c9d8f"');
+    expect(withValidRef).toContain("不含日志正文");
+
+    // Disallowed kind or injected characters must be rejected
+    const withMaliciousRef = summarize(
+      reader,
+      detail,
+      "main",
+      { verified: [], reference: "Secret/leak\x1b[31m text", note: "仅引用" },
+      events,
+    );
+    expect(withMaliciousRef).not.toContain("unverifiedOwnerRef");
+    expect(withMaliciousRef).not.toContain("Secret/leak");
+
+    // Demo mode marks simulated events clearly instead of "已完成"
+    const demoSvc = new RanchService({
+      agentDir: "/tmp/nonexistent-scope-demo",
+      env: { TEA_RANCHER_DEMO: "1" },
+      now: () => Date.parse("2026-12-29T12:00:00Z"),
+    });
+    const demoReader = new ScopeReader(demoSvc, undefined, () => Date.parse("2026-12-29T12:00:00Z"));
+    await demoReader.connect(signal);
+    const demoPod = await demoReader.pod("shop", "payment-worker-7c9d8f-x4k2p", signal);
+    const demoChain = await controllerChain(demoReader, demoPod, signal);
+    const demoEvents = await eventEvidence(demoReader, demoPod, signal);
+    const demoMsg = summarize(demoReader, demoPod, "worker", demoChain, demoEvents);
+    expect(demoMsg).toContain("模拟数据（未核实）");
+    expect(demoMsg).toContain('"unverifiedOwnerRef":"ReplicaSet/payment-worker-7c9d8f"');
+  });
 });

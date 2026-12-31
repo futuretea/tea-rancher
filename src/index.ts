@@ -110,6 +110,15 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
     syncActiveRancherTools(pi, shouldBeActive);
   };
 
+  const getToolsActive = (): boolean => {
+    if (typeof pi.getActiveTools === "function") {
+      const current = pi.getActiveTools();
+      return ALL_RANCHER_TOOLS.every((name) => current.includes(name));
+    }
+    const cfg = service.getResolvedConfig();
+    return Boolean(cfg.configured || cfg.demoMode || sessionToolsActivated);
+  };
+
   const syncDock = (force = false, targetCtx?: ExtensionContext | null): void => {
     const ctx = targetCtx ?? activeCtx;
     if (!ctx) return;
@@ -158,7 +167,7 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
         poller,
         agentDir,
         env,
-        syncToolsActive: () => syncToolsActive(true),
+        syncToolsActive: (activateForSession?: boolean) => syncToolsActive(activateForSession),
         initialTab,
         initialClusterId,
         onRegisterCloser: (closer) => {
@@ -195,6 +204,7 @@ export function registerTeaRancherExtension(pi: ExtensionAPI, deps: ExtensionDep
     agentDir,
     env,
     syncToolsActive,
+    getToolsActive,
     openPanel: (ctx, tab, clusterId) => openPanelSingle(ctx, tab, clusterId),
   };
 

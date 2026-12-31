@@ -43,6 +43,7 @@ export interface ResolvedRancherConfig {
   readonly accessKey?: string;
   readonly secretKey?: string;
   readonly tlsInsecure: boolean;
+  readonly tlsFromEnv?: boolean;
   readonly authSource: AuthSource;
   readonly configured: boolean;
   readonly demoMode: boolean;
@@ -93,22 +94,22 @@ export function normalizeRancherServerUrl(raw: string | undefined): { readonly u
   const trimmed = raw?.trim();
   if (!trimmed) return {};
   if (hasUnsafeControlChars(trimmed)) {
-    return { error: "Rancher server URL contains unsafe control characters." };
+    return { error: "Rancher Server URL 包含非法控制字符。" };
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { error: "Invalid Rancher server URL (expected https://rancher.example.com)." };
+    return { error: "Rancher Server URL 格式无效（示例：https://rancher.example.com）。" };
   }
   if (parsed.username || parsed.password) {
-    return { error: "Rancher server URL must not include embedded credentials." };
+    return { error: "Rancher Server URL 不能包含内嵌账号密码（user:pass@）。" };
   }
   if (parsed.search || parsed.hash) {
-    return { error: "Rancher server URL must not include query parameters or fragments." };
+    return { error: "Rancher Server URL 不能包含查询参数（?）或锚点（#）。" };
   }
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
-    return { error: "Rancher server URL must use https:// (http:// is allowed only for localhost/loopback)." };
+    return { error: "Rancher Server URL 必须使用 https://（仅本机 localhost/回环地址允许 http://）。" };
   }
   let pathname = parsed.pathname.replace(/\/+$/, "");
   if (pathname.endsWith("/v3")) {
@@ -250,18 +251,18 @@ export function resolveRancherConfig(
     try {
       const st = lstatSync(resolvedFile);
       if (st.isSymbolicLink() || !st.isFile()) {
-        warning = `${TOKEN_FILE_ENV} is not a regular file: ${resolvedFile}`;
+        warning = `${TOKEN_FILE_ENV} 不是普通文件（拒绝符号链接或目录）：${resolvedFile}`;
       } else {
         const fileToken = readFileSync(resolvedFile, "utf8").trim();
         if (fileToken) {
           token = fileToken;
           authSource = "env-token-file";
         } else {
-          warning = `${TOKEN_FILE_ENV} is empty: ${resolvedFile}`;
+          warning = `${TOKEN_FILE_ENV} 文件为空：${resolvedFile}`;
         }
       }
     } catch (err) {
-      warning = `Failed to read ${TOKEN_FILE_ENV}: ${err instanceof Error ? err.message : String(err)}`;
+      warning = `读取 ${TOKEN_FILE_ENV} 失败：${err instanceof Error ? err.message : String(err)}`;
     }
   } else if (envAccess && envSecret) {
     accessKey = envAccess;
@@ -285,6 +286,7 @@ export function resolveRancherConfig(
     accessKey,
     secretKey,
     tlsInsecure,
+    tlsFromEnv: tlsEnv !== undefined,
     authSource,
     configured,
     demoMode,

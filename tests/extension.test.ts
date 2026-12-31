@@ -120,6 +120,57 @@ describe("tea-rancher extension lifecycle, strict read-only tools & commands", (
     expect(widgetCalls[widgetCalls.length - 1]?.mounted).toBe(false);
   });
 
+  it("reports passive demo fallback, AI tool activation state, default cluster, and actionable CLI errors", async () => {
+    const dir = makeTempDir();
+    const mock = createMockPi();
+    registerTeaRancherExtension(mock.pi, { agentDir: dir, env: {} });
+
+    const notifications: Array<{ msg: string; tone?: string }> = [];
+    const ctx: any = {
+      hasUI: true,
+      ui: {
+        notify: (msg: string, tone?: string) => notifications.push({ msg, tone }),
+        setStatus: vi.fn(),
+        setWidget: vi.fn(),
+        input: async () => "",
+      },
+    };
+    const cmd = mock.commands.get("rancher");
+
+    for (const fn of mock.handlers.get("session_start") ?? []) fn({}, ctx);
+
+    // Unconfigured status clearly shows passive Demo fallback and silent AI tools
+    await cmd.handler("status", ctx);
+    expect(notifications.at(-1)?.msg).toContain("未配置自动回退");
+    expect(notifications.at(-1)?.msg).toContain("静默");
+
+    // Enabling Demo switches status to forced Demo with active AI tools
+    await cmd.handler("demo on", ctx);
+    await cmd.handler("status", ctx);
+    expect(notifications.at(-1)?.msg).toContain("强制模拟");
+    expect(notifications.at(-1)?.msg).toContain("已激活");
+
+    // Disabling forced Demo while unconfigured explicitly notes fallback to Demo
+    await cmd.handler("demo off", ctx);
+    expect(notifications.at(-1)?.msg).toContain("自动回退");
+    await cmd.handler("status", ctx);
+    expect(notifications.at(-1)?.msg).toContain("未配置自动回退");
+    expect(notifications.at(-1)?.msg).toContain("静默");
+
+    // Empty token connect explicitly states config is unchanged and mentions env vars
+    await cmd.handler("connect https://rancher.example.com", ctx);
+    expect(notifications.at(-1)?.msg).toContain("未修改");
+    expect(notifications.at(-1)?.msg).toContain("TEA_RANCHER_TOKEN_FILE");
+
+    // Invalid cluster use lists `name (id)`
+    await cmd.handler("use nonexistent", ctx);
+    expect(notifications.at(-1)?.msg).toContain("prod-meadow (demo-prod)");
+
+    // Clusters output marks the effective default cluster
+    await cmd.handler("clusters", ctx);
+    expect(notifications.at(-1)?.msg).toContain("prod-meadow (id=demo-prod) [默认]");
+  });
+
   it("opens interactive pixel ranch panel and hands off AI diagnosis via 'a'", async () => {
     const dir = makeTempDir();
     const mock = createMockPi();

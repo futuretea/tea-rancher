@@ -432,7 +432,13 @@ export function renderRanchScene(
       if (isSelectedPaddock) {
         const pulse = (Math.sin(opts.animTick * 0.7) + 1) / 2;
         rail = blendRgb(FENCE_COLORS.wood, FENCE_COLORS.selected, 0.4 + pulse * 0.12);
-        post = FENCE_COLORS.selectedPost;
+        post = slot.isIncubator
+          ? FENCE_COLORS.incubatorPost
+          : !slot.ready
+            ? FENCE_COLORS.offlinePost
+            : slot.alertCount > 0
+              ? FENCE_COLORS.alertPost
+              : FENCE_COLORS.selectedPost;
       } else if (slot.isIncubator) {
         rail = FENCE_COLORS.incubator;
         post = FENCE_COLORS.incubatorPost;

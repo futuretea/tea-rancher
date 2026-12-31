@@ -181,6 +181,31 @@ describe("Pixel Ranch TUI panel & dock widget", () => {
       const closeParens = (strippedDock.match(/\)/g) ?? []).length;
       expect(openParens).toBe(closeParens);
     }
+
+    // Summary bar accounts for succeeded pods (total conservation), pagination hint, overflow (+N), limits, wrapped events & Connect tab metadata
+    state.switchTab("ranch");
+    const ranch120 = renderRanchPanel(state, 120, undefined, { terminalRows: 28 }).join("\n");
+    expect(ranch120).toContain("🌾1");
+    expect(ranch120).toContain("←→翻页");
+    expect(ranch120).toContain("(+1)");
+    expect(ranch120).toContain("i 节点");
+
+    state.openPodInspector(sickPod, "overview");
+    for (const w of [80, 100] as const) {
+      const podDetailLines = renderRanchPanel(state, w, undefined, { terminalRows: 28 });
+      const joined = podDetailLines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim()).join(" ");
+      expect(joined).toContain("lim 512Mi");
+      expect(joined).toContain("Z");
+      expect(joined).toContain("exit code 137 / OOMKilled");
+      expect(joined).toContain("limit:524288kB");
+    }
+
+    state.switchTab("connect");
+    state.clusters = [snap.cluster];
+    const connect100 = renderRanchPanel(state, 100, undefined, { terminalRows: 24 }).join("\n");
+    expect(connect100).toContain("[当前]");
+    expect(connect100).not.toContain(" ●");
+    expect(connect100).toContain("认证来源");
   });
 
   it("decodes Kitty CSI-u keys and bracketed paste payloads cleanly", () => {

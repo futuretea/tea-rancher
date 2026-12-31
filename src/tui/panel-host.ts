@@ -34,10 +34,17 @@ interface TuiLike {
 }
 
 const MOOD_LABELS = {
-  day: "☀️ 晴昼牧场",
+  day: "☀ 昼间牧场",
   sunset: "🌇 晚霞牧场",
-  night: "🌙 萤火夜空",
+  night: "🌙 星夜牧场",
 } as const;
+
+const TAB_KEYS: Readonly<Record<string, PanelTab>> = {
+  "1": "ranch",
+  "2": "herd",
+  "3": "events",
+  "4": "connect",
+};
 
 class RanchPanelComponent {
   focused = false;
@@ -73,6 +80,9 @@ class RanchPanelComponent {
       serverUrl: cfg.serverUrl,
       maskedToken: cfg.token ? maskToken(cfg.token) : cfg.accessKey ? `${sanitizeInline(cfg.accessKey)}:***` : "",
       tlsInsecure: cfg.tlsInsecure,
+      tlsFromEnv: Boolean(cfg.tlsFromEnv),
+      authSource: cfg.authSource,
+      configPath: cfg.configPath,
       dockEnabled: cfg.dockEnabled || params.poller.getState().active,
       selectedClusterId: params.initialClusterId ?? cfg.defaultClusterId,
     });
@@ -138,7 +148,7 @@ class RanchPanelComponent {
       this.state.setNotice("☀️ 当前牧场全群健康，无告警对象。", "success");
     } else {
       this.state.setNotice(
-        `⚡ 告警 ${hit.index}/${hit.total}: ${hit.pod.namespace}/${hit.pod.name} (${hit.pod.statusReason})`,
+        `⚡ 待处理 ${hit.index}/${hit.total}（异常+Pending）: ${hit.pod.namespace}/${hit.pod.name} (${hit.pod.statusReason})`,
         hit.pod.health === "error" ? "error" : "warning",
       );
     }
@@ -185,12 +195,24 @@ class RanchPanelComponent {
     this.repaint();
   }
 
+  private handlePendingConfirm(key: ParsedKey): void {
+    const action = this.state.pendingConfirm!;
+    this.state.pendingConfirm = null;
+    if (key.kind === "enter" || (key.kind === "char" && key.value.toLowerCase() === "y")) {
+      void (action === "tls_insecure" ? this.actions.setTlsInsecure(true) : this.actions.clearCredentials());
+      return;
+    }
+    this.state.setNotice(action === "tls_insecure" ? "已取消修改 TLS 校验。" : "已取消清除本地凭证。", "info");
+    this.repaint();
+  }
+
   handleInput(data: string): void {
     if (this.closed) return;
     if (this.state.inputMode !== "none") return this.handleTextInput(data);
     const key = parseTerminalKey(data);
     if (!key) return;
     if (key.kind === "ctrlC") return this.close();
+    if (this.state.pendingConfirm) return this.handlePendingConfirm(key);
 
     if (this.state.showHelp) {
       if (key.kind === "esc" || (key.kind === "char" && key.value === "?")) {
@@ -199,25 +221,16 @@ class RanchPanelComponent {
       }
       return;
     }
-
-    if (this.state.inspector) {
-      this.handleInspectorKey(key);
-      return;
-    }
-
+    if (this.state.inspector) return this.handleInspectorKey(key);
     if (key.kind === "esc") return this.close();
     if (key.kind === "tab" || key.kind === "shiftTab") {
       this.state.cycleTab(key.kind === "tab" ? 1 : -1);
-      this.repaint();
-      return;
+      return this.repaint();
     }
 
-    // Global shortcuts across tabs
     if (key.kind === "char") {
-      if (key.value === "1") { this.state.switchTab("ranch"); return this.repaint(); }
-      if (key.value === "2") { this.state.switchTab("herd"); return this.repaint(); }
-      if (key.value === "3") { this.state.switchTab("events"); return this.repaint(); }
-      if (key.value === "4") { this.state.switchTab("connect"); return this.repaint(); }
+      const tabTarget = TAB_KEYS[key.value];
+      if (tabTarget) { this.state.switchTab(tabTarget); return this.repaint(); }
       if (key.value === "?") { this.state.showHelp = true; return this.repaint(); }
       if (key.value === "!") return this.triggerJumpToNextAlert();
       if (key.value === "[") return this.triggerClusterStep(-1);
@@ -233,28 +246,32 @@ class RanchPanelComponent {
 
   private handleInspectorKey(key: ParsedKey): void {
     const insp = this.state.inspector!;
+    if (key.kind === "char" && TAB_KEYS[key.value]) {
+      this.actions.cancelPodLogs();
+      this.state.switchTab(TAB_KEYS[key.value]!);
+      return this.repaint();
+    }
     if (key.kind === "esc") {
-      this.state.inspector = null;
-      this.repaint();
-      return;
+      if (insp.kind === "pod" && insp.view === "logs") {
+        this.actions.cancelPodLogs();
+        insp.view = "overview";
+        insp.previousLogs = false;
+        insp.logs = null;
+        insp.logsError = undefined;
+      } else {
+        this.state.inspector = null;
+      }
+      return this.repaint();
     }
-    if (key.kind === "char" && key.value.toLowerCase() === "a") {
-      return this.triggerAiDiagnose();
-    }
+    if (key.kind === "char" && key.value.toLowerCase() === "a") return this.triggerAiDiagnose();
 
     if (insp.kind === "node") {
       if (key.kind === "up") insp.podCursor = Math.max(0, insp.podCursor - 1);
       else if (key.kind === "down") insp.podCursor = Math.min(Math.max(0, insp.pods.length - 1), insp.podCursor + 1);
-      else if (key.kind === "enter" && insp.pods[insp.podCursor]) {
-        this.state.openPodInspector(insp.pods[insp.podCursor]!, "overview");
-      } else if (key.kind === "char" && key.value.toLowerCase() === "g" && insp.pods[insp.podCursor]) {
-        return this.openPodLogsDirect(insp.pods[insp.podCursor]!);
-      } else if (key.kind === "char" && key.value.toLowerCase() === "r") {
-        void this.actions.loadData(true);
-        return;
-      }
-      this.repaint();
-      return;
+      else if (key.kind === "enter" && insp.pods[insp.podCursor]) this.state.openPodInspector(insp.pods[insp.podCursor]!, "overview");
+      else if (key.kind === "char" && key.value.toLowerCase() === "g" && insp.pods[insp.podCursor]) return this.openPodLogsDirect(insp.pods[insp.podCursor]!);
+      else if (key.kind === "char" && key.value.toLowerCase() === "r") return void this.actions.loadData(true);
+      return this.repaint();
     }
 
     if (insp.view === "logs") {
@@ -266,29 +283,31 @@ class RanchPanelComponent {
 
     if (key.kind === "char") {
       const ch = key.value.toLowerCase();
-      if (ch === "l") {
-        insp.view = insp.view === "logs" ? "overview" : "logs";
-        this.repaint();
-        if (insp.view === "logs" && !insp.logs && !insp.logsLoading) {
-          void this.actions.loadPodLogs();
+      if (ch === "l" || (ch === "g" && insp.view === "overview")) {
+        if (insp.view === "logs") {
+          this.actions.cancelPodLogs();
+          insp.view = "overview";
+          insp.previousLogs = false;
+          insp.logs = null;
+          insp.logsError = undefined;
+        } else {
+          insp.view = "logs";
+          if ((!insp.logs || insp.logs.previous !== insp.previousLogs) && !insp.logsLoading) {
+            void this.actions.loadPodLogs();
+          }
         }
-        return;
+        return this.repaint();
       }
       if (ch === "p") {
         insp.previousLogs = !insp.previousLogs;
         insp.view = "logs";
-        void this.actions.loadPodLogs();
-        return;
+        return void this.actions.loadPodLogs();
       }
       if (ch === "c" && insp.pod.containers.length > 1) {
         this.state.cycleContainer();
         if (insp.view === "logs") void this.actions.loadPodLogs();
       }
-      if (ch === "r") {
-        if (insp.view === "logs") void this.actions.loadPodLogs();
-        else void this.actions.loadData(true);
-        return;
-      }
+      if (ch === "r") return void (insp.view === "logs" ? this.actions.loadPodLogs() : this.actions.loadData(true));
     }
     this.repaint();
   }
@@ -299,13 +318,8 @@ class RanchPanelComponent {
     else if (key.kind === "up") this.state.moveAnimal(-1);
     else if (key.kind === "down") this.state.moveAnimal(1);
     else if (key.kind === "enter") {
-      const pod = this.state.currentPod;
-      if (pod) {
-        this.state.openPodInspector(pod, "overview");
-      } else if (this.state.currentSlot?.paddock) {
-        const p = this.state.currentSlot.paddock;
-        this.state.openNodeInspector(p.node, p.pods);
-      }
+      if (this.state.currentPod) this.state.openPodInspector(this.state.currentPod, "overview");
+      else if (this.state.currentSlot?.paddock) this.state.openNodeInspector(this.state.currentSlot.paddock.node, this.state.currentSlot.paddock.pods);
     } else if (key.kind === "char") {
       const ch = key.value.toLowerCase();
       if (ch === "h") this.state.movePaddock(-1);
@@ -315,18 +329,11 @@ class RanchPanelComponent {
       else if (ch === " ") {
         this.state.animPaused = !this.state.animPaused;
         this.state.setNotice(this.state.animPaused ? "牧场动画已暂停" : "牧场动画已恢复", "info");
-      } else if (ch === "g" && this.state.currentPod) {
-        return this.openPodLogsDirect(this.state.currentPod);
-      } else if (ch === "i" && this.state.currentSlot?.paddock) {
-        const p = this.state.currentSlot.paddock;
-        this.state.openNodeInspector(p.node, p.pods);
-      } else if (ch === "a") {
-        return this.triggerAiDiagnose();
-      } else if (ch === "r") {
-        return void this.actions.loadData(true);
-      } else if (ch === "c") {
-        return this.triggerClusterStep(1);
-      }
+      } else if (ch === "g" && this.state.currentPod) return this.openPodLogsDirect(this.state.currentPod);
+      else if (ch === "i" && this.state.currentSlot?.paddock) this.state.openNodeInspector(this.state.currentSlot.paddock.node, this.state.currentSlot.paddock.pods);
+      else if (ch === "a") return this.triggerAiDiagnose();
+      else if (ch === "r") return void this.actions.loadData(true);
+      else if (ch === "c") return this.triggerClusterStep(1);
     }
     this.repaint();
   }
@@ -390,26 +397,18 @@ class RanchPanelComponent {
     else if (key.kind === "down") this.state.eventsCursor = Math.min(Math.max(0, list.length - 1), this.state.eventsCursor + 1);
     else if (key.kind === "enter" && list[this.state.eventsCursor]) {
       const ev = list[this.state.eventsCursor]!;
-      const pod = this.state.snapshot?.allPods.find(
-        (p) => p.namespace === ev.namespace && p.name === ev.involvedName,
-      );
-      if (pod) {
-        this.state.openPodInspector(pod, "overview");
-      } else {
+      const pod = this.state.snapshot?.allPods.find((p) => p.namespace === ev.namespace && p.name === ev.involvedName);
+      if (pod) this.state.openPodInspector(pod, "overview");
+      else {
         const pad = this.state.snapshot?.paddocks.find((p) => p.node.name === ev.involvedName);
         if (pad) this.state.openNodeInspector(pad.node, pad.pods);
         else this.state.setNotice(`事件对象 ${ev.involvedKind}/${ev.involvedName} 无独立详情页，可按 a 交由 AI 分析。`, "info");
       }
     } else if (key.kind === "char") {
       const ch = key.value.toLowerCase();
-      if (ch === "w") {
-        this.state.eventsWarningsOnly = !this.state.eventsWarningsOnly;
-        this.state.eventsCursor = 0;
-      } else if (ch === "a") {
-        return this.triggerAiDiagnose();
-      } else if (ch === "r") {
-        return void this.actions.loadData(true);
-      }
+      if (ch === "w") { this.state.eventsWarningsOnly = !this.state.eventsWarningsOnly; this.state.eventsCursor = 0; }
+      else if (ch === "a") return this.triggerAiDiagnose();
+      else if (ch === "r") return void this.actions.loadData(true);
     }
     this.repaint();
   }
@@ -428,23 +427,17 @@ class RanchPanelComponent {
       return void this.actions.loadData(false);
     } else if (key.kind === "char") {
       const ch = key.value.toLowerCase();
-      if (ch === "u") {
-        this.state.inputMode = "edit_url";
-        this.state.inputBuffer = this.state.serverUrl;
-      } else if (ch === "t") {
-        this.state.inputMode = "edit_token";
-        this.state.inputBuffer = "";
-      } else if (ch === "d") {
-        return void this.actions.toggleDemoMode();
-      } else if (ch === "k") {
-        return void this.actions.toggleTlsInsecure();
-      } else if (ch === "w") {
-        return void this.actions.toggleDock();
-      } else if (ch === "p") {
-        return void this.actions.probeLive();
-      } else if (ch === "r") {
-        return void this.actions.loadData(true);
-      }
+      if (ch === "u") { this.state.inputMode = "edit_url"; this.state.inputBuffer = this.state.serverUrl; }
+      else if (ch === "t") { this.state.inputMode = "edit_token"; this.state.inputBuffer = ""; }
+      else if (ch === "d") return void this.actions.toggleDemoMode();
+      else if (ch === "k") {
+        if (this.state.tlsFromEnv) this.state.setNotice("当前 TLS 校验由环境变量锁定，请在外部修改环境变量。", "warning");
+        else if (!this.state.tlsInsecure) this.state.pendingConfirm = "tls_insecure";
+        else return void this.actions.setTlsInsecure(false);
+      } else if (ch === "x") this.state.pendingConfirm = "disconnect";
+      else if (ch === "w") return void this.actions.toggleDock();
+      else if (ch === "p") return void this.actions.probeLive();
+      else if (ch === "r") return void this.actions.loadData(true);
     }
     this.repaint();
   }
@@ -459,13 +452,20 @@ class RanchPanelComponent {
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (this.closed || this.state.inputMode !== "none") return undefined;
     if (event.type === "wheel" && event.wheelDelta) {
+      if (this.state.cancelConfirm()) this.state.setNotice("已取消待确认操作。", "info");
       this.handleInput(event.wheelDelta > 0 ? "\x1b[B" : "\x1b[A");
       return { handled: true };
     }
-    if (event.type !== "click" || event.button !== "left" || !this.hitMap) return undefined;
+    if (event.type !== "click") return undefined;
+    const clearedConfirm = this.state.cancelConfirm();
+    if (clearedConfirm) this.state.setNotice("已取消待确认操作。", "info");
+    if (event.button !== "left" || !this.hitMap) {
+      if (clearedConfirm) { this.repaint(); return { handled: true }; }
+      return undefined;
+    }
 
     const hitTab = this.hitMap.tabHits.find((h) => h.y === event.y && event.x >= h.xStart && event.x <= h.xEnd);
-    if (hitTab) { this.state.switchTab(hitTab.value); this.repaint(); return { handled: true }; }
+    if (hitTab) { this.actions.cancelPodLogs(); this.state.switchTab(hitTab.value); this.repaint(); return { handled: true }; }
 
     const hitAction = this.hitMap.actionHits.find((h) => h.y === event.y && event.x >= h.xStart && event.x <= h.xEnd);
     if (hitAction) { this.handleActionHit(hitAction.value); return { handled: true }; }
@@ -510,6 +510,7 @@ class RanchPanelComponent {
       return { handled: true };
     }
 
+    if (clearedConfirm) { this.repaint(); return { handled: true }; }
     return undefined;
   }
 

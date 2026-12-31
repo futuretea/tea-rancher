@@ -7,6 +7,7 @@
  * - Inline Ranch Legend & Shortcut Guide (`?`)
  */
 
+import type { AuthSource } from "../config.js";
 import { renderPodLogs } from "./pod-logs.js";
 import { sanitizeInline } from "../fs-atomic.js";
 import { formatCpuMillis, formatMemoryBytes } from "../k8s-quantities.js";
@@ -30,6 +31,18 @@ export function healthColor(health: PodHealthStatus): TuiThemeColor {
   return "muted";
 }
 
+const AUTH_SOURCE_LABELS: Readonly<Record<AuthSource, string>> = {
+  "env-token": "环境变量 Token",
+  "env-token-file": "Token 文件",
+  "env-keys": "环境变量 Key",
+  stored: "本地配置 (0600)",
+  none: "未配置",
+};
+
+function formatUtcHms(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(11, 19)}Z` : "";
+}
 function workloadHealthColor(health: WorkloadSummary["health"]): TuiThemeColor {
   if (health === "down") return "error";
   if (health === "degraded" || health === "progressing") return "warning";
@@ -54,12 +67,12 @@ export function renderHelpView(width: number, bodyRows: number, theme: Normalize
       "  🐄 Deploy/RS  🐃 StatefulSet  🐕 DS",
       "  🐑 Job/Pod  🌾 完成  🥚 等待  🚨 故障",
       "  草地：绿 轻松 · 黄 偏忙 · 灰 隔离",
-      `  ${theme.bold("1-4")} 标签  [ ] 集群  ! 下个告警`,
+      `  ${theme.bold("1-4")} 标签  [ ] 集群  ! 下个待处理`,
       "  ←→ 牧区  ↑↓ 选 Pod  i 节点详情",
       "  Enter 详情  g 日志  a AI 诊断",
       "  牧群：/ 搜索  f 异常  w 切负载",
-      "  详情：l 日志  c 容器  p 前次日志",
-      "  v 昼夜  Space 暂停  r 刷新  Esc 返回",
+      "  详情：l/g 日志  c 容器  p 前次日志",
+      "  v 昼夜 Space 暂停动画 r 刷新 Esc 返回",
     ].slice(0, bodyRows);
   }
   const entries = [
@@ -67,12 +80,12 @@ export function renderHelpView(width: number, bodyRows: number, theme: Normalize
     `  · ${theme.bold("动物映射")}: 🐄 Deploy/RS · 🐃 StatefulSet · 🐕 DaemonSet · 🐑 Job/Pod · 🌾完成 · 🥚待调度 · 🚨故障`,
     `  · ${theme.bold("草地水位")}: 翠绿(<55%) · 浅黄(55–79%) · 焦黄微热(≥80%) · 灰石(NotReady/隔离) · 蓝栏(孵化栏)`,
     `  · ${theme.bold("牧场道具")}: 📡 CP 天线绿灯 · 💧 Worker 饮水槽 · 🏚 红谷仓(夜亮暖灯/告警红灯) · 风车随负载变速`,
-    `  · ${theme.bold("天气昼夜")}: ☀晴朗(蝴蝶/萤火虫) · ⛅偏忙(微风) · ⛈告警(斜雨闪电) · 按 ${theme.bold(theme.fg("accent", "v"))} 切 ☀晴昼/🌇晚霞/🌙星夜`,
+    `  · ${theme.bold("天气昼夜")}: ☀晴朗(蝴蝶/萤火虫) · ⛅偏忙(微风) · ⛈告警(斜雨闪电) · 按 ${theme.bold(theme.fg("accent", "v"))} 切 ☀昼间/🌇晚霞/🌙星夜`,
     `  ${theme.bold(theme.fg("accent", "⌨ 高效快捷键"))}`,
-    `  · ${theme.bold("1-4")} 直达标签 · ${theme.bold("←/→")} 切牧区 · ${theme.bold("↑/↓")} 选牛羊 · ${theme.bold("!")} 一键瞬移到下一处告警`,
+    `  · ${theme.bold("1-4")} 直达标签 · ${theme.bold("←/→")} 切牧区 · ${theme.bold("↑/↓")} 选牛羊 · ${theme.bold("!")} 一键瞬移到下一处待处理`,
     `  · ${theme.bold("Enter")} 详情 · ${theme.bold("g")} 直达 Pod 日志 · ${theme.bold("i")} 节点详情 · ${theme.bold("a")} 一键交给 Tea Agent AI 诊断`,
-    `  · ${theme.bold("[ / ]")} 切换集群 · ${theme.bold("Space")} 暂停/续动 · ${theme.bold("r")} 刷新 · ${theme.bold("Esc")} 返回或关闭`,
-    `  · ${theme.bold("牧群")} / 搜索 · f 仅异常 · w 切负载    ${theme.bold("详情")} l 日志 · c 切容器 · p 前次日志`,
+    `  · ${theme.bold("[ / ]")} 切集群(牧场页亦可用 c) · ${theme.bold("Space")} 暂停动画 · ${theme.bold("r")} 刷新 · ${theme.bold("Esc")} 分层返回/关闭`,
+    `  · ${theme.bold("牧群")} / 搜 · f 异常 · w 负载   ${theme.bold("详情")} l/g 日志 · c 容器 · p 前次日志   ${theme.bold("连接")} p 测连接 · x 清凭证`,
   ];
   return entries.slice(0, Math.max(4, bodyRows)).map((line) => fitLine(line, width));
 }
@@ -225,31 +238,35 @@ export function renderConnectTab(
   const modeLabel =
     state.mode === "live"
       ? theme.bold(theme.fg("success", "LIVE 直连 Rancher (严格只读 GET)"))
-      : theme.bold(theme.fg("accent", "DEMO 内置模拟牧场"));
+      : theme.bold(theme.fg("accent", "DEMO 内置模拟牧场 (严格只读)"));
+  const dockTag = state.dockEnabled ? "底部牧场条: 开" : "底部牧场条: 关";
+  const tlsLabel = `${state.tlsInsecure ? "跳过校验" : "严格校验"}${state.tlsFromEnv ? "(env)" : ""}`;
 
-  lines.push(
-    alignRow(
-      `  当前数据源: ${modeLabel}`,
-      theme.fg("dim", state.dockEnabled ? "底部牧场条: 开" : "底部牧场条: 关"),
-      width,
-    ),
-  );
+  lines.push(alignRow(`  当前数据源: ${modeLabel}`, theme.fg("dim", dockTag), width));
   lines.push(
     fitLine(
-      `  Server: ${theme.fg("text", state.serverUrl || "(未配置)")}   Token: ${theme.fg("muted", state.maskedToken || "(未设置)")}   TLS: ${theme.fg(state.tlsInsecure ? "warning" : "success", state.tlsInsecure ? "跳过校验" : "严格校验")}`,
+      `  Server: ${theme.fg("text", state.serverUrl || "(未配置)")}   Token: ${theme.fg("muted", state.maskedToken || "(未设置)")}   TLS: ${theme.fg(state.tlsInsecure ? "warning" : "success", tlsLabel)}`,
       width,
     ),
   );
+  if (bodyRows >= 8) {
+    lines.push(
+      fitLine(
+        `  认证来源: ${theme.fg("text", AUTH_SOURCE_LABELS[state.authSource])}   配置文件: ${theme.fg("muted", sanitizeInline(state.shortConfigPath))}`,
+        width,
+      ),
+    );
+  }
   lines.push(renderRule(width, theme, "─", "borderMuted"));
   lines.push(
     alignRow(
       `  ${theme.bold("可用牧场 (Clusters)")}`,
-      theme.fg("dim", `${state.clusters.length} 个 · Enter 切换`),
+      theme.fg("dim", `${state.clusters.length} 个 · ↑↓ 选 · Enter 切`),
       width,
     ),
   );
 
-  const listCap = bodyRows - lines.length;
+  const listCap = Math.max(1, bodyRows - lines.length);
   if (state.clusters.length === 0) {
     lines.push(
       fitLine(`  ${theme.fg("dim", "暂无集群列表。按 u 配置 Server URL、t 配置 Token（支持直接粘贴），或按 d 体验模拟牧场。")}`, width),
@@ -264,7 +281,7 @@ export function renderConnectTab(
     const selected = i === cursor;
     const active = c.id === state.selectedClusterId;
     const prefix = selected ? theme.bold(theme.fg("accent", "▸ ")) : "  ";
-    const activeMark = active ? theme.fg("success", " ●") : "";
+    const activeMark = active ? theme.fg("accent", " [当前]") : "";
     const left = `${prefix}${selected ? theme.bold(c.name) : c.name}${activeMark} ${theme.fg("dim", `(${c.id})`)}`;
     const details = width < 60 ? `${c.nodeCount} 节点` : `${c.provider} · ${c.k8sVersion || c.state} · ${c.nodeCount}n`;
     const right = theme.fg("muted", details);
@@ -302,16 +319,20 @@ export function renderPodInspector(
     ),
   );
 
-  const cpuInfo = pod.cpuUsageMillis !== undefined
-    ? `${formatCpuMillis(pod.cpuUsageMillis)} / req ${formatCpuMillis(pod.cpuRequestMillis)}`
-    : `req ${formatCpuMillis(pod.cpuRequestMillis)}`;
-  const memInfo = pod.memUsageBytes !== undefined
-    ? `${formatMemoryBytes(pod.memUsageBytes)} / req ${formatMemoryBytes(pod.memRequestBytes)}`
-    : `req ${formatMemoryBytes(pod.memRequestBytes)}`;
+  const cpuLim = pod.cpuLimitMillis !== undefined ? ` / lim ${formatCpuMillis(pod.cpuLimitMillis)}` : "";
+  const memLim = pod.memLimitBytes !== undefined ? ` / lim ${formatMemoryBytes(pod.memLimitBytes)}` : "";
+  const cpuInfo =
+    pod.cpuUsageMillis !== undefined
+      ? `${formatCpuMillis(pod.cpuUsageMillis)} / req ${formatCpuMillis(pod.cpuRequestMillis)}${cpuLim}`
+      : `req ${formatCpuMillis(pod.cpuRequestMillis)}${cpuLim}`;
+  const memInfo =
+    pod.memUsageBytes !== undefined
+      ? `${formatMemoryBytes(pod.memUsageBytes)} / req ${formatMemoryBytes(pod.memRequestBytes)}${memLim}`
+      : `req ${formatMemoryBytes(pod.memRequestBytes)}${memLim}`;
   lines.push(
     alignRow(
       `  CPU: ${theme.fg("accent", cpuInfo)}   MEM: ${theme.fg("accent", memInfo)}`,
-      width >= 72 ? theme.fg("dim", "[详情视图 · l 看日志]") : "",
+      width >= 88 ? theme.fg("dim", "[详情视图 · l/g 日志]") : "",
       width,
     ),
   );
@@ -348,9 +369,19 @@ export function renderPodInspector(
   if (relatedEvents.length === 0) {
     lines.push(fitLine(`    ${theme.fg("dim", "近期无相关事件。")}`, width));
   } else {
-    for (const ev of relatedEvents.slice(0, remRows)) {
+    let used = 0;
+    for (const ev of relatedEvents) {
+      if (used >= remRows) break;
       const badge = ev.type === "Warning" ? theme.fg("warning", "WARN") : theme.fg("dim", "NORM");
-      lines.push(fitLine(`    ${badge} ${theme.bold(ev.reason)} ×${ev.count}: ${sanitizeInline(ev.message)}`, width));
+      const ts = formatUtcHms(ev.lastTimestamp || ev.firstTimestamp);
+      const tsPart = ts ? `${theme.fg("dim", ts)} ` : "";
+      const fullLine = `${badge} ${tsPart}${theme.bold(ev.reason)} ×${ev.count}: ${sanitizeInline(ev.message)}`;
+      const wrapped = wrapLine(fullLine, Math.max(12, width - 6));
+      for (let i = 0; i < wrapped.length && used < remRows; i += 1) {
+        const seg = wrapped[i]!;
+        lines.push(fitLine(i === 0 ? `    ${seg}` : `      ${theme.fg("muted", seg)}`, width));
+        used += 1;
+      }
     }
   }
   return lines;

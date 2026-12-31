@@ -2,6 +2,8 @@
  * State model for the `/rancher` Pixel Ranch interactive TUI panel.
  */
 
+import { homedir } from "node:os";
+import type { AuthSource } from "../config.js";
 import { NOTICE_TTL_MS } from "../constants.js";
 import { redactSecretText, sanitizeInline } from "../fs-atomic.js";
 import type { SceneMood } from "../pixel/palette.js";
@@ -22,6 +24,8 @@ export type PanelTab = "ranch" | "herd" | "events" | "connect";
 export type HerdSubView = "pods" | "workloads";
 
 export type PanelInputMode = "none" | "filter_herd" | "edit_url" | "edit_token";
+
+export type PendingConfirmAction = "tls_insecure" | "disconnect" | null;
 
 export interface PodInspectorState {
   readonly kind: "pod";
@@ -62,7 +66,11 @@ export class RanchPanelState {
   serverUrl: string;
   maskedToken: string;
   tlsInsecure: boolean;
+  tlsFromEnv: boolean;
+  authSource: AuthSource;
+  configPath: string;
   dockEnabled: boolean;
+  pendingConfirm: PendingConfirmAction = null;
 
   clusters: RancherClusterSummary[] = [];
   selectedClusterId: string;
@@ -111,6 +119,9 @@ export class RanchPanelState {
     readonly serverUrl?: string;
     readonly maskedToken?: string;
     readonly tlsInsecure: boolean;
+    readonly tlsFromEnv?: boolean;
+    readonly authSource?: AuthSource;
+    readonly configPath?: string;
     readonly dockEnabled: boolean;
     readonly selectedClusterId?: string;
   }) {
@@ -120,8 +131,23 @@ export class RanchPanelState {
     this.serverUrl = init.serverUrl ?? "";
     this.maskedToken = init.maskedToken ?? "";
     this.tlsInsecure = init.tlsInsecure;
+    this.tlsFromEnv = init.tlsFromEnv ?? false;
+    this.authSource = init.authSource ?? "none";
+    this.configPath = init.configPath ?? "";
     this.dockEnabled = init.dockEnabled;
     this.selectedClusterId = init.selectedClusterId ?? "";
+  }
+
+  get shortConfigPath(): string {
+    if (!this.configPath) return "(未设置)";
+    const home = homedir();
+    return home && this.configPath.startsWith(`${home}/`) ? `~${this.configPath.slice(home.length)}` : this.configPath;
+  }
+
+  cancelConfirm(): boolean {
+    if (!this.pendingConfirm) return false;
+    this.pendingConfirm = null;
+    return true;
   }
 
   setNotice(text: string, tone: NoticeMessage["tone"] = "info", ttlMs = NOTICE_TTL_MS): void {
@@ -153,12 +179,14 @@ export class RanchPanelState {
     this.tab = TAB_ORDER[next]!;
     this.inspector = null;
     this.showHelp = false;
+    this.pendingConfirm = null;
   }
 
   switchTab(next: PanelTab): void {
     this.tab = next;
     this.inspector = null;
     this.showHelp = false;
+    this.pendingConfirm = null;
   }
 
   stepCluster(delta: -1 | 1): RancherClusterSummary | null {
@@ -172,6 +200,7 @@ export class RanchPanelState {
     this.selectedSlotIndex = 0;
     this.selectedPodIndex = 0;
     this.inspector = null;
+    this.pendingConfirm = null;
     return next;
   }
 
@@ -218,6 +247,7 @@ export class RanchPanelState {
     this.tab = "ranch";
     this.inspector = null;
     this.showHelp = false;
+    this.pendingConfirm = null;
     return { index: nextIdx + 1, total: targets.length, pod: chosen.pod };
   }
 
@@ -387,6 +417,7 @@ export class RanchPanelState {
 
   openPodInspector(pod: PodInfo, initialView: "overview" | "logs" = "overview"): void {
     this.showHelp = false;
+    this.pendingConfirm = null;
     this.inspector = {
       kind: "pod",
       pod,
@@ -403,6 +434,7 @@ export class RanchPanelState {
 
   openNodeInspector(node: NodeInfo, pods: readonly PodInfo[]): void {
     this.showHelp = false;
+    this.pendingConfirm = null;
     this.inspector = {
       kind: "node",
       node,
