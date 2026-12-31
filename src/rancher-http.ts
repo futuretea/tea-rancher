@@ -245,7 +245,7 @@ export class RancherHttpClient {
         headers: {
           Accept: opts.accept ?? "application/json",
           ...(authHeader ? { Authorization: authHeader } : {}),
-          "User-Agent": "tea-rancher/0.1.0",
+          "User-Agent": "tea-rancher/0.2.0",
         },
         tlsInsecure: cfg.tlsInsecure,
         timeoutMs: this.timeoutMs,

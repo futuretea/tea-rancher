@@ -1,6 +1,6 @@
 {
   "name": "@futuretea/tea-rancher",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read-only Rancher multi-cluster pixel ranch extension for @futuretea/tea and Pi: UTF-8 half-block pixel farm TUI, live Norman (/v3) + Kubernetes Proxy REST client, built-in demo ranch, pod logs/events inspector, and AI diagnosis handoff.",
   "type": "module",
   "license": "Apache-2.0",
